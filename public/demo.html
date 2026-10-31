@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Catch Engine — Demo Trade Board</title>
+<style>
+  :root { color-scheme: dark; }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: #050b09; color: #e7fff3; min-height: 100vh;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    display: flex; flex-direction: column;
+  }
+  header {
+    border-bottom: 1px solid rgba(16,185,129,.25);
+    background: rgba(6,17,13,.9); padding: 18px 20px 14px;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .brand b { font-size: 16px; letter-spacing: .12em; }
+  .pill {
+    font-size: 10px; font-weight: 700; letter-spacing: .1em; padding: 3px 9px;
+    border-radius: 999px; border: 1px solid rgba(251,191,36,.5); color: #fbbf24;
+    background: rgba(251,191,36,.08);
+  }
+  .note { margin-top: 8px; font-size: 12.5px; color: #9fc7b4; line-height: 1.55; max-width: 760px; }
+  .meta { margin-top: 8px; font-size: 11px; color: #5f8a76; font-family: ui-monospace, Menlo, Consolas, monospace; }
+  main { flex: 1; width: 100%; max-width: 860px; margin: 0 auto; padding: 18px 20px 30px; }
+  .colhead {
+    display: flex; gap: 12px; font-size: 10px; letter-spacing: .14em; color: #5f8a76;
+    padding: 0 14px 8px; font-family: ui-monospace, Menlo, Consolas, monospace;
+  }
+  .order {
+    display: flex; align-items: center; gap: 12px; padding: 13px 14px; margin-bottom: 9px;
+    background: #0b1611; border: 1px solid rgba(16,185,129,.22); border-radius: 12px;
+    animation: pop .25s ease-out;
+  }
+  @keyframes pop { from { transform: translateY(-6px); opacity: 0; } to { transform: none; opacity: 1; } }
+  .order .id   { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; color: #7ea393; flex: 0 0 72px; }
+  .order .pair { font-weight: 700; font-size: 13px; flex: 0 0 90px; }
+  .order .amt  { font-family: ui-monospace, Menlo, Consolas, monospace; font-weight: 700; font-size: 15px; color: #34d399; flex: 1; }
+  .order .timer{ font-size: 11px; color: #5f8a76; flex: 0 0 36px; text-align: right; }
+  .order .acts { display: flex; gap: 7px; }
+  .order button {
+    all: unset; cursor: pointer; font-size: 11px; font-weight: 800; letter-spacing: .06em;
+    padding: 8px 14px; border-radius: 8px;
+  }
+  .order .acc { background: #10b981; color: #03140c; }
+  .order .rej { background: rgba(239,68,68,.15); color: #f87171; border: 1px solid rgba(239,68,68,.4); }
+  .order button:disabled { opacity: .35; cursor: default; }
+  .order .tag { flex: 0 0 96px; text-align: right; font-size: 10px; font-weight: 800; letter-spacing: .08em; }
+  .order.done { border-color: rgba(16,185,129,.7); background: rgba(16,185,129,.10); }
+  .order.done .tag { color: #34d399; }
+  .order.expired { opacity: .45; }
+  .order.expired .tag { color: #9ca3af; }
+  footer { border-top: 1px solid rgba(16,185,129,.2); padding: 14px 20px; font-size: 11.5px; color: #5f8a76; text-align: center; }
+  .empty { text-align: center; color: #3f6353; font-size: 12px; padding: 30px 0; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <b>⚡ CATCH ENGINE — DEMO BOARD</b>
+    <span class="pill">PRACTICE ZONE</span>
+  </div>
+  <p class="note">
+    Ye orders <b>fake</b> hain — koi real paisa nahi, koi risk nahi.
+    Apna <b>START ENGINE</b> bookmarklet yahan click karo aur dekho orders kitni speed se
+    auto-accept hote hain. Manual bhi try kar sakte ho: <b>Accept</b> par click karoge to
+    confirm popup aayega (engine use apne aap OK kar deta hai).
+  </p>
+  <p class="meta"><span id="served">0</span> orders served • naya order har ~2 sec</p>
+</header>
+
+<main>
+  <div class="colhead"><span>ORDER</span><span>PAIR</span><span>AMOUNT</span><span style="margin-left:auto">ACTION</span></div>
+  <div id="board"><p class="empty">Orders aa rahe hain…</p></div>
+</main>
+
+<footer>CATCH ENGINE • Demo board engine.js ko isi domain se load karta hai — production par apne panel domain se link lena.</footer>
+
+<script>
+  var board = document.getElementById('board');
+  var servedEl = document.getElementById('served');
+  var served = 0;
+  var PAIRS = ['USDT/INR', 'BTC/INR', 'ETH/INR', 'USDC/INR'];
+
+  function rnd(a, b) { return Math.floor(a + Math.random() * (b - a + 1)); }
+  function fmt(n) { return n.toLocaleString('en-IN'); }
+
+  function addOrder() {
+    var empty = board.querySelector('.empty');
+    if (empty) empty.remove();
+
+    var amt = rnd(4, 130) * 500; /* ₹2,000 – ₹65,000 */
+    var row = document.createElement('div');
+    row.className = 'order';
+    row.innerHTML =
+      '<span class="id">#' + rnd(10000, 99999) + '</span>' +
+      '<span class="pair">' + PAIRS[rnd(0, PAIRS.length - 1)] + '</span>' +
+      '<span class="amt">₹' + fmt(amt) + '</span>' +
+      '<span class="timer">' + rnd(20, 40) + 's</span>' +
+      '<span class="acts"><button class="acc">Accept</button><button class="rej">Reject</button></span>' +
+      '<span class="tag"></span>';
+    board.prepend(row);
+
+    served++;
+    servedEl.textContent = served;
+
+    var acc = row.querySelector('.acc');
+    var rej = row.querySelector('.rej');
+    var tag = row.querySelector('.tag');
+
+    var life = setTimeout(function () {
+      row.classList.add('expired');
+      tag.textContent = 'EXPIRED';
+      acc.disabled = true; rej.disabled = true;
+    }, 26000);
+
+    acc.addEventListener('click', function () {
+      if (row.classList.contains('done') || acc.disabled) return;
+      clearTimeout(life);
+      /* native confirm — engine isko auto-OK kar deta hai */
+      if (window.confirm('Accept order ₹' + fmt(amt) + '?')) {
+        row.classList.add('done');
+        tag.textContent = 'ACCEPTED ✓';
+        acc.disabled = true; rej.disabled = true;
+      }
+    });
+
+    rej.addEventListener('click', function () {
+      if (row.classList.contains('done')) return;
+      clearTimeout(life);
+      row.remove();
+    });
+
+    var rows = board.querySelectorAll('.order');
+    if (rows.length > 10) rows[rows.length - 1].remove();
+  }
+
+  addOrder();
+  setTimeout(addOrder, 700);
+  setTimeout(addOrder, 1500);
+  setInterval(addOrder, 2400);
+</script>
+</body>
+</html>

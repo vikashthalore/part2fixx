@@ -7,7 +7,12 @@ import {
   Bookmark,
   Check,
   Copy,
+  FlaskConical,
+  Gauge,
+  Link2,
+  Lock,
   MousePointerClick,
+  Rocket,
   ShieldCheck,
   Zap,
 } from 'lucide-react'
@@ -17,7 +22,7 @@ import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { Badge } from '@/components/ui/badge'
 import { cn } from '@/lib/utils'
-import { buildAcceptScript, buildBookmarkletUrl, formatINR, shortK } from '@/lib/accept-script'
+import { buildBookmarklet, buildEngineUrl, formatINR, shortK } from '@/lib/accept-script'
 
 type PresetId = '5k' | '10-20' | '10-30' | '20-50' | 'custom'
 
@@ -65,14 +70,20 @@ export default function Home() {
   const [minStr, setMinStr] = useState('10000')
   const [maxStr, setMaxStr] = useState('30000')
   const [noUpper, setNoUpper] = useState(false)
-  const [copied, setCopied] = useState<'script' | 'link' | null>(null)
+  const [copied, setCopied] = useState(false)
+  const [origin, setOrigin] = useState('')
 
   const bmRef = useRef<HTMLAnchorElement>(null)
   /* localStorage hydrate hone tak save effect ko rokta hai — warna mount par
      defaults saved data ko overwrite kar dete (race condition) */
   const hydratedRef = useRef(false)
 
-  /* saved config load (sirf browser me) — hydration-safe: microtask me */
+  /* engine isi domain se load hoga — origin sirf browser me pata hota hai */
+  useEffect(() => {
+    setOrigin(window.location.origin)
+  }, [])
+
+  /* saved config load (hydration-safe: microtask me) */
   useEffect(() => {
     queueMicrotask(() => {
       try {
@@ -116,31 +127,33 @@ export default function Home() {
         ? 'MAX, MIN se chhota nahi ho sakta.'
         : null
 
-  const script = useMemo(
-    () => (rangeOk ? buildAcceptScript({ min: minNum, max: noUpper ? null : maxNum }) : ''),
-    [rangeOk, minNum, maxNum, noUpper],
+  /* bookmarklet loader-link — engine ka code isme NAHI hota,
+     sirf 1-line loader hota hai jo engine.js server se uthata hai */
+  const bookmarkletUrl = useMemo(
+    () => (origin && rangeOk ? buildBookmarklet(origin, { min: minNum, max: noUpper ? null : maxNum }) : ''),
+    [origin, rangeOk, minNum, maxNum, noUpper],
   )
 
-  const bookmarkletUrl = useMemo(() => (script ? buildBookmarkletUrl(script) : ''), [script])
-
-  const stats = useMemo(() => {
-    if (!script) return null
-    const bytes = new Blob([script]).size
-    const lines = script.split('\n').length
-    return { kb: (bytes / 1024).toFixed(1), lines }
-  }, [script])
+  const engineUrl = useMemo(
+    () => (origin && rangeOk ? buildEngineUrl(origin, { min: minNum, max: noUpper ? null : maxNum }) : ''),
+    [origin, rangeOk, minNum, maxNum, noUpper],
+  )
 
   /* bookmarklet href — React 19 javascript: URL block karta hai,
-     isliye DOM ke through set kar rahe hain */
+     isliye DOM ke through set kar rahe hain. Invalid range par href hata
+     dete hain taki stale link drag na ho. */
   useEffect(() => {
-    if (bmRef.current && bookmarkletUrl) {
+    if (!bmRef.current) return
+    if (bookmarkletUrl) {
       bmRef.current.setAttribute('href', bookmarkletUrl)
+    } else {
+      bmRef.current.removeAttribute('href')
     }
   }, [bookmarkletUrl])
 
   const rangeLabel = rangeOk
     ? noUpper
-      ? `${formatINR(minNum)} se upar sab`
+      ? `${formatINR(minNum)} ↑ unlimited`
       : `${formatINR(minNum)} – ${formatINR(maxNum)}`
     : '—'
 
@@ -151,25 +164,13 @@ export default function Home() {
     if (p.max !== null) setMaxStr(String(p.max))
   }
 
-  async function handleCopyScript() {
-    if (!script) return
-    const ok = await copyText(script)
-    if (ok) {
-      setCopied('script')
-      setTimeout(() => setCopied(null), 2000)
-      toast.success('Script copy ho gayi ✅ — ab target site ke Console me paste karo')
-    } else {
-      toast.error('Copy nahi hua — code box se manually select karke copy karo')
-    }
-  }
-
   async function handleCopyLink() {
     if (!bookmarkletUrl) return
     const ok = await copyText(bookmarkletUrl)
     if (ok) {
-      setCopied('link')
-      setTimeout(() => setCopied(null), 2000)
-      toast.success('Link URL copy ho gaya — Bookmark Manager (Ctrl+Shift+O) me paste karke naya bookmark banao')
+      setCopied(true)
+      setTimeout(() => setCopied(false), 2000)
+      toast.success('Engine link copy ho gaya — ab Bookmark Manager me naya bookmark banao')
     } else {
       toast.error('Copy nahi hua — link par right-click karke "Copy link address" try karo')
     }
@@ -181,13 +182,13 @@ export default function Home() {
       <header className="sticky top-0 z-40 border-b border-border/60 bg-background/85 backdrop-blur">
         <div className="mx-auto flex h-14 w-full max-w-6xl items-center justify-between px-4 sm:px-6">
           <div className="flex items-center gap-2.5">
-            <span className="flex size-8 items-center justify-center rounded-lg bg-primary/15 text-primary">
+            <span className="relative flex size-8 items-center justify-center rounded-lg bg-primary/15 text-primary">
               <Zap className="size-4" aria-hidden="true" />
             </span>
-            <span className="text-sm font-bold tracking-tight sm:text-base">Auto Accept Panel</span>
+            <span className="text-sm font-bold tracking-widest sm:text-base">CATCH ENGINE</span>
           </div>
           <Badge variant="outline" className="border-primary/40 text-primary">
-            v3 • Range + HUD
+            v4 • ZERO-CODE SYSTEM
           </Badge>
         </div>
       </header>
@@ -196,32 +197,47 @@ export default function Home() {
       <main className="w-full flex-1">
         <div className="mx-auto w-full max-w-6xl space-y-8 px-4 py-8 sm:px-6 sm:py-10">
           {/* Hero */}
-          <section className="space-y-2">
-            <h1 className="text-2xl font-extrabold tracking-tight sm:text-3xl">
-              ₹ Limit set karo —{' '}
-              <span className="text-primary">script copy karo</span> — console me paste. Bas.
+          <section className="space-y-3">
+            <h1 className="text-2xl font-extrabold tracking-tight sm:text-4xl">
+              Ek link. Ek click.{' '}
+              <span className="bg-gradient-to-r from-emerald-400 to-teal-300 bg-clip-text text-transparent">
+                Engine sab sambhal lega.
+              </span>
             </h1>
             <p className="max-w-3xl text-sm text-muted-foreground sm:text-base">
-              Neeche apni range chuno. Console script aur bookmarklet dono apne aap update ho
-              jayenge. Koi login nahi, koi data store nahi — sab kuch tumhare browser me rehta hai.
+              Na console, na paste, na install — code ka pata kabhi nahi chalega. Bookmarks me
+              ENGINE link daalo, apni site par click karo, bas. Orders apne aap accept hone
+              lagenge.
             </p>
+            <div className="flex flex-wrap gap-2 pt-1">
+              {['⚡ instant start', '⏱ <16ms reaction loop', '🔒 code 100% hidden', '🚫 no login'].map(
+                (chip) => (
+                  <span
+                    key={chip}
+                    className="rounded-full border border-primary/30 bg-primary/10 px-3 py-1 text-xs font-semibold text-primary"
+                  >
+                    {chip}
+                  </span>
+                ),
+              )}
+            </div>
           </section>
 
           <div className="grid items-start gap-6 lg:grid-cols-2">
-            {/* ---------- CARD 1: LIMIT ---------- */}
+            {/* ---------- CARD 1: RANGE ---------- */}
             <section className="min-w-0 rounded-2xl border border-border/60 bg-card p-5 sm:p-6">
               <div className="mb-4 flex items-center gap-2">
                 <span className="flex size-6 items-center justify-center rounded-full bg-primary text-xs font-bold text-primary-foreground">
                   1
                 </span>
-                <h2 className="text-base font-bold sm:text-lg">Limit Set Karo</h2>
+                <h2 className="text-base font-bold sm:text-lg">Range Set Karo</h2>
               </div>
               <p className="mb-4 text-sm text-muted-foreground">
-                Script sirf unhi transactions par click karegi jo is range me hongi.
+                Engine sirf isi range ke orders pakdega — baaki ko chhod dega.
               </p>
 
               {/* Preset chips */}
-              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3" role="group" aria-label="Preset limits">
+              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3" role="group" aria-label="Preset ranges">
                 {PRESETS.map((p) => (
                   <button
                     key={p.id}
@@ -324,101 +340,28 @@ export default function Home() {
                   )}
                 >
                   <span className="font-medium">
-                    Script is range me auto-click karegi:{' '}
+                    Engine is range me orders catch karega:{' '}
                     <b className={rangeOk ? 'text-primary' : ''}>{rangeLabel}</b>
                   </span>
                 </div>
               </div>
             </section>
 
-            {/* ---------- CARD 2: SCRIPT ---------- */}
+            {/* ---------- CARD 2: INSTALL ENGINE ---------- */}
             <section className="min-w-0 rounded-2xl border border-border/60 bg-card p-5 sm:p-6">
               <div className="mb-4 flex items-center gap-2">
                 <span className="flex size-6 items-center justify-center rounded-full bg-primary text-xs font-bold text-primary-foreground">
                   2
                 </span>
-                <h2 className="text-base font-bold sm:text-lg">Script Copy Karo</h2>
+                <h2 className="text-base font-bold sm:text-lg">Engine Install Karo</h2>
               </div>
               <p className="mb-4 text-sm text-muted-foreground">
-                Ye script tumhari limit ke saath live ban rahi hai — limit badloge to neeche code
-                khud update ho jayega.
+                Neeche wale green button ko{' '}
+                <b className="text-foreground">drag karke Bookmarks Bar par chhodo</b> — bas, ho
+                gaya. Ye ek link hai, code nahi.
               </p>
 
-              <pre
-                className="scroll-slim max-h-72 overflow-y-auto rounded-xl border border-border/60 bg-[#0d1512] p-4 font-mono text-[11px] leading-relaxed text-emerald-100/90"
-                aria-label="Generated script"
-              >
-                {script ||
-                  '// Pehle upar sahi limit daalo — MIN aur MAX (MIN ≤ MAX), phir script yahan aayegi.'}
-              </pre>
-
-              <div className="mt-3 flex items-center justify-between text-xs text-muted-foreground">
-                <span>{stats ? `≈ ${stats.kb} KB • ${stats.lines} lines` : '—'}</span>
-                <span>100% client-side • koi data bahar nahi jaata</span>
-              </div>
-
-              <Button
-                size="lg"
-                className="mt-4 w-full min-h-11 text-sm font-bold"
-                disabled={!rangeOk}
-                onClick={handleCopyScript}
-              >
-                {copied === 'script' ? (
-                  <>
-                    <Check className="size-4" aria-hidden="true" /> Copy Ho Gayi!
-                  </>
-                ) : (
-                  <>
-                    <Copy className="size-4" aria-hidden="true" /> Copy Script
-                  </>
-                )}
-              </Button>
-
-              {/* HUD preview */}
-              <div className="mt-5">
-                <p className="mb-2 text-xs font-medium text-muted-foreground">
-                  Paste karne ke baad site ke corner par ye badge dikhega:
-                </p>
-                <div
-                  className="flex flex-wrap items-center gap-2.5 rounded-xl px-4 py-3 text-xs font-semibold"
-                  style={{
-                    background: 'rgba(5,22,13,.94)',
-                    color: '#eafff2',
-                    border: '1px solid rgba(0,200,83,.55)',
-                  }}
-                  aria-label="HUD badge preview"
-                >
-                  <span
-                    className="inline-block size-2 rounded-full"
-                    style={{ background: '#00e676', boxShadow: '0 0 8px #00e676' }}
-                  />
-                  <span>
-                    AUTO ACCEPT <b style={{ color: '#00e676' }}>• {rangeLabel}</b>
-                  </span>
-                  <span className="opacity-85">Clicks: 0</span>
-                  <span
-                    className="rounded-lg px-2.5 py-1 text-[10px] font-bold text-white"
-                    style={{ background: '#ff5252' }}
-                  >
-                    STOP
-                  </span>
-                </div>
-              </div>
-            </section>
-
-            {/* ---------- CARD 3: BOOKMARKLET ---------- */}
-            <section className="min-w-0 rounded-2xl border border-border/60 bg-card p-5 sm:p-6">
-              <div className="mb-4 flex items-center gap-2">
-                <Bookmark className="size-5 text-primary" aria-hidden="true" />
-                <h2 className="text-base font-bold sm:text-lg">Bookmarklet — Console ke bina</h2>
-              </div>
-              <p className="mb-4 text-sm text-muted-foreground">
-                Neeche wale green link ko apne browser ke{' '}
-                <b className="text-foreground">Bookmarks Bar par drag karo</b>. Uske baad jis page
-                par Accept buttons hain, wahan is bookmark par ek click = script ON. Na F12, na
-                paste.
-              </p>
-
+              {/* Drag bookmarklet */}
               <a
                 ref={bmRef}
                 draggable
@@ -430,76 +373,194 @@ export default function Home() {
                 }}
                 onClick={(e) => {
                   e.preventDefault()
-                  toast.info('Is link ko click nahi karna — isse DRAG karke Bookmarks Bar par chhodo 👉')
+                  toast.info('Is button ko click nahi karna — DRAG karke Bookmarks Bar par chhodo 👉')
                 }}
                 className={cn(
-                  'flex min-h-14 cursor-grab items-center justify-center gap-2 rounded-xl border-2 border-dashed border-primary/50 bg-primary/10 px-4 py-3 text-sm font-bold text-primary transition-colors hover:bg-primary/20 active:cursor-grabbing',
+                  'flex min-h-16 cursor-grab items-center justify-center gap-3 rounded-2xl border-2 border-dashed border-primary/50 bg-gradient-to-b from-primary/15 to-primary/5 px-4 py-4 text-base font-extrabold tracking-wide text-primary shadow-lg shadow-primary/10 transition-all hover:from-primary/25 hover:to-primary/10 active:cursor-grabbing',
                   'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                  !bookmarkletUrl && 'pointer-events-none opacity-50',
                 )}
               >
-                <MousePointerClick className="size-4 shrink-0" aria-hidden="true" />
+                <Rocket className="size-5 shrink-0" aria-hidden="true" />
                 <span>
-                  🟢 Auto Accept {rangeOk ? `(${noUpper ? `${shortK(minNum)}+` : `${shortK(minNum)}–${shortK(maxNum)}`})` : ''} —
-                  mujhe drag karo
+                  🚀 START ENGINE{' '}
+                  {rangeOk ? (
+                    <span className="font-bold opacity-80">
+                      ({noUpper ? `${shortK(minNum)}+` : `${shortK(minNum)}–${shortK(maxNum)}`})
+                    </span>
+                  ) : null}
                 </span>
               </a>
 
-              <div className="mt-4 space-y-2">
-                <p className="text-xs text-muted-foreground">
-                  Drag nahi ho raha? Link ka URL copy karke Bookmark Manager{' '}
-                  <kbd className="rounded border border-border bg-secondary px-1.5 py-0.5 font-mono text-[10px]">
-                    Ctrl+Shift+O
-                  </kbd>{' '}
-                  me naya bookmark banao:
+              {/* Copy link alternative */}
+              <div className="mt-5 rounded-xl border border-border/60 bg-secondary/30 p-4">
+                <p className="mb-3 flex items-center gap-2 text-xs font-semibold text-foreground">
+                  <Link2 className="size-3.5 text-primary" aria-hidden="true" />
+                  Drag nahi ho raha? Copy-Link method:
                 </p>
-                <div className="flex items-center gap-2">
-                  <pre
-                    className="scroll-slim h-9 min-w-0 flex-1 overflow-x-auto whitespace-nowrap rounded-lg border border-border/60 bg-[#0d1512] px-3 py-2 font-mono text-[10px] leading-5 text-emerald-100/70"
-                    aria-label="Bookmarklet URL"
-                  >
-                    {bookmarkletUrl || '// pehle limit set karo'}
-                  </pre>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    className="min-h-9 shrink-0 px-3"
-                    disabled={!bookmarkletUrl}
-                    onClick={handleCopyLink}
-                    aria-label="Bookmarklet URL copy karo"
-                  >
-                    {copied === 'link' ? (
-                      <Check className="size-4" aria-hidden="true" />
-                    ) : (
-                      <Copy className="size-4" aria-hidden="true" />
-                    )}
-                  </Button>
-                </div>
+                <ol className="mb-3 space-y-1.5 text-xs leading-relaxed text-muted-foreground">
+                  <li>
+                    1. Neeche <b className="text-foreground">Copy Link</b> dabao
+                  </li>
+                  <li>
+                    2. Browser me{' '}
+                    <kbd className="rounded border border-border bg-secondary px-1.5 py-0.5 font-mono text-[10px]">
+                      Ctrl+Shift+O
+                    </kbd>{' '}
+                    → Bookmarks Manager → ⋮ → <b className="text-foreground">Add new bookmark</b>
+                  </li>
+                  <li>3. Name: <b className="text-foreground">START ENGINE</b> • URL field me paste karo → Save</li>
+                </ol>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  className="min-h-9 w-full text-xs font-bold"
+                  disabled={!bookmarkletUrl}
+                  onClick={handleCopyLink}
+                >
+                  {copied ? (
+                    <>
+                      <Check className="size-4" aria-hidden="true" /> Copy Ho Gaya!
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="size-4" aria-hidden="true" /> Copy Engine Link
+                    </>
+                  )}
+                </Button>
+                <p className="mt-2.5 text-[11px] leading-relaxed text-muted-foreground">
+                  💡 Agar paste karte waqt shuru ka{' '}
+                  <code className="rounded bg-secondary px-1 font-mono text-[10px]">javascript:</code>{' '}
+                  hat jaye to usse manually type karke add karo — warna link kaam nahi karega.
+                </p>
               </div>
+
+              {engineUrl && (
+                <p className="mt-3 truncate text-[11px] text-muted-foreground" title={engineUrl}>
+                  Engine source: <code className="font-mono">{engineUrl}</code>
+                </p>
+              )}
             </section>
 
-            {/* ---------- CARD 4: HOW TO ---------- */}
+            {/* ---------- CARD 3: HUD PREVIEW + DEMO ---------- */}
+            <section className="min-w-0 rounded-2xl border border-border/60 bg-card p-5 sm:p-6">
+              <div className="mb-4 flex items-center gap-2">
+                <Gauge className="size-5 text-primary" aria-hidden="true" />
+                <h2 className="text-base font-bold sm:text-lg">Site Par Aisa Dikhega</h2>
+              </div>
+              <p className="mb-4 text-sm text-muted-foreground">
+                Engine start hote hi screen ke corner me ye live control panel khul jayega —
+                status, speed, reaction time, sab real-time.
+              </p>
+
+              {/* Engine HUD mock */}
+              <div
+                className="mx-auto w-full max-w-[280px] rounded-2xl font-mono text-xs shadow-2xl"
+                style={{
+                  background: 'rgba(3,15,10,.96)',
+                  border: '1px solid rgba(16,185,129,.45)',
+                  color: '#e7fff3',
+                }}
+                aria-label="Engine HUD preview"
+              >
+                <div
+                  className="flex items-center gap-2 rounded-t-2xl px-3 py-2.5"
+                  style={{ background: 'rgba(16,185,129,.10)' }}
+                >
+                  <span className="relative flex size-2">
+                    <span className="absolute inline-flex size-full animate-ping rounded-full bg-emerald-400 opacity-60" />
+                    <span className="relative inline-flex size-2 rounded-full bg-emerald-500" />
+                  </span>
+                  <span className="text-[11px] font-bold tracking-[0.12em]">CATCH ENGINE</span>
+                  <span
+                    className="rounded border px-1 py-px text-[9px]"
+                    style={{ color: '#34d399', borderColor: 'rgba(52,211,153,.4)' }}
+                  >
+                    v4
+                  </span>
+                </div>
+                <div className="space-y-2 p-3">
+                  <p className="text-[11px] font-bold tracking-wide text-emerald-400">
+                    HUNTING ORDERS…
+                  </p>
+                  <p className="text-[10px] text-emerald-200/60">RANGE {rangeLabel}</p>
+                  <div className="flex gap-1.5">
+                    {[
+                      ['0', 'ACCEPTED'],
+                      ['0.0', 'PER MIN'],
+                      ['—', 'REACT ms'],
+                    ].map(([v, l]) => (
+                      <div
+                        key={l}
+                        className="flex-1 rounded-lg py-1.5 text-center"
+                        style={{
+                          background: 'rgba(16,185,129,.08)',
+                          border: '1px solid rgba(16,185,129,.2)',
+                        }}
+                      >
+                        <b className="block text-sm text-emerald-200">{v}</b>
+                        <span className="text-[8px] tracking-widest text-emerald-200/50">{l}</span>
+                      </div>
+                    ))}
+                  </div>
+                  <div
+                    className="rounded-lg px-2 py-1.5 text-[10px] leading-relaxed text-emerald-300/70"
+                    style={{ background: 'rgba(0,0,0,.28)' }}
+                  >
+                    — waiting for orders —
+                  </div>
+                  <div className="flex gap-1.5 pt-0.5">
+                    <span
+                      className="flex-1 rounded-lg border py-1.5 text-center text-[10px] font-bold tracking-widest text-emerald-400"
+                      style={{ borderColor: 'rgba(16,185,129,.4)' }}
+                    >
+                      RANGE
+                    </span>
+                    <span className="flex-1 rounded-lg bg-red-500 py-1.5 text-center text-[10px] font-bold tracking-widest text-white">
+                      STOP
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Demo board CTA */}
+              <a
+                href="/demo.html"
+                target="_blank"
+                rel="noreferrer"
+                className="mt-5 flex items-center gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 transition-colors hover:bg-amber-500/15"
+              >
+                <FlaskConical className="size-5 shrink-0 text-amber-400" aria-hidden="true" />
+                <span className="text-xs leading-relaxed text-amber-100">
+                  <b>Pehle safe practice karo:</b> Demo Board par fake orders aate hain — apna
+                  ENGINE wahan test karo, zero risk.
+                </span>
+              </a>
+            </section>
+
+            {/* ---------- CARD 4: 3 STEPS ---------- */}
             <section className="min-w-0 rounded-2xl border border-border/60 bg-card p-5 sm:p-6">
               <div className="mb-4 flex items-center gap-2">
                 <span className="flex size-6 items-center justify-center rounded-full bg-primary text-xs font-bold text-primary-foreground">
                   3
                 </span>
-                <h2 className="text-base font-bold sm:text-lg">Kaise Use Karein</h2>
+                <h2 className="text-base font-bold sm:text-lg">Bas 3 Kaam — Itna Hi</h2>
               </div>
 
               <ol className="space-y-4">
                 {[
                   {
-                    t: 'Target website kholo aur login karo',
-                    d: 'Wahi site jahan Accept buttons hain — apne apne account se login karo. Panel se koi connection nahi hai.',
+                    t: 'ENGINE button ko Bookmarks me daalo',
+                    d: 'Green button ko drag karke Bookmarks Bar par chhodo (ya Copy-Link method use karo). Ye ek baar ka kaam hai — hamesha ke liye.',
                   },
                   {
-                    t: 'F12 → Console tab → paste karo',
-                    d: 'Keyboard par F12 dabao (ya right-click → Inspect), "Console" tab kholo, upar se Copy Script karke paste karo.',
-                    note: 'Pehli baar Chrome paste block karega to Console me type karo: allow pasting → Enter → phir paste karo.',
+                    t: 'Apni trading site kholo aur login karo',
+                    d: 'Jis site par Accept buttons hain, wahan apne account se login karo. Panel se koi connection nahi — login 100% tumhare aur site ke beech.',
                   },
                   {
-                    t: 'Enter dabao — ho gaya ON',
-                    d: 'Corner me green badge aa jayega "ACTIVE". Band karni ho to badge par STOP dabao (ya page refresh).',
+                    t: 'Bookmark par ek click — engine start',
+                    d: 'Corner me CATCH ENGINE panel khul jayega aur orders apne aap accept hone lagenge. Band karna ho to STOP dabao, dobara chalu karna ho to START.',
+                    note: 'Har click par engine server se latest version leta hai — update ki tension kabhi nahi.',
                   },
                 ].map((s, i) => (
                   <li key={i} className="flex gap-3">
@@ -510,43 +571,43 @@ export default function Home() {
                       <p className="text-sm font-bold leading-snug">{s.t}</p>
                       <p className="text-sm leading-relaxed text-muted-foreground">{s.d}</p>
                       {s.note && (
-                        <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs leading-relaxed text-amber-200/90">
-                          ⚠️ {s.note}
+                        <p className="rounded-lg border border-primary/25 bg-primary/10 px-3 py-2 text-xs leading-relaxed text-emerald-200/90">
+                          ⚡ {s.note}
                         </p>
                       )}
                     </div>
                   </li>
                 ))}
               </ol>
-
-              <p className="mt-4 rounded-lg bg-secondary/40 px-3 py-2.5 text-xs leading-relaxed text-muted-foreground">
-                💡 Bookmarklet use kar rahe ho? F12–paste wale steps ki zaroorat hi nahi — bas
-                bookmark par ek click, aur script ON. Refresh ke baad bhi ek click.
-              </p>
             </section>
           </div>
 
-          {/* ---------- CARD 5: SAFE / TRUST ---------- */}
+          {/* ---------- TRUST ---------- */}
           <section className="min-w-0 rounded-2xl border border-border/60 bg-card p-5 sm:p-6">
             <div className="grid gap-6 sm:grid-cols-2">
               <div>
                 <h3 className="mb-3 flex items-center gap-2 text-sm font-bold">
-                  <Zap className="size-4 text-primary" aria-hidden="true" /> Script kya karti hai
+                  <Zap className="size-4 text-primary" aria-hidden="true" /> Engine kya karta hai
                 </h3>
                 <ul className="space-y-2 text-sm text-muted-foreground">
-                  <li>✔️ Range ke andar wale Accept buttons par auto click</li>
-                  <li>✔️ Confirm popup khud confirm kar deta hai (agar aaye)</li>
-                  <li>✔️ HUD badge me live click count + STOP button</li>
+                  <li>✔️ Order dikhte hi instant Accept click (event-driven turbo loop)</li>
+                  <li>✔️ Confirm popup khud auto-OK — koi manual wait nahi</li>
+                  <li>✔️ Live HUD: accepted count, speed, reaction time, live log</li>
+                  <li>✔️ Range ke bahar ke orders ko safely skip karta hai</li>
                 </ul>
               </div>
               <div>
                 <h3 className="mb-3 flex items-center gap-2 text-sm font-bold">
-                  <ShieldCheck className="size-4 text-primary" aria-hidden="true" /> Kya NAHI karti
+                  <ShieldCheck className="size-4 text-primary" aria-hidden="true" /> Kya NAHI karta
                 </h3>
                 <ul className="space-y-2 text-sm text-muted-foreground">
-                  <li>🚫 Password ya login details nahi maangti</li>
-                  <li>🚫 Koi data bahar nahi bhejti — sab browser me rehta hai</li>
-                  <li>🚫 Kuch install nahi karati — paste karo aur chalu</li>
+                  <li className="flex items-start gap-2">
+                    <Lock className="mt-0.5 size-3.5 shrink-0 text-primary/70" aria-hidden="true" />
+                    Password ya login details kabhi nahi maangta
+                  </li>
+                  <li>🚫 Koi data bahar nahi bhejta — engine sirf click karta hai</li>
+                  <li>🚫 Cookie / privacy banners par kabhi click nahi karta</li>
+                  <li>🚫 Kuch install nahi hota — sirf ek bookmark link</li>
                 </ul>
               </div>
             </div>
@@ -554,19 +615,20 @@ export default function Home() {
         </div>
       </main>
 
-      {/* ============ FOOTER (sticky) ============ */}
+      {/* ============ FOOTER ============ */}
       <footer className="mt-auto border-t border-border/60 bg-background pb-[max(env(safe-area-inset-bottom),1.5rem)] pt-5">
         <div className="mx-auto w-full max-w-6xl space-y-3 px-4 sm:px-6">
           <p className="flex items-start gap-2 text-xs leading-relaxed text-amber-200/80">
             <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
             <span>
               <b>Disclaimer:</b> Ye tool sirf apne apne account par use karo. Kai platforms
-              auto-click tools ko rules ke against maante hain — account restriction ka risk user ka
-              hota hai.
+              auto-click tools ko rules ke against maante hain — account restriction ka risk user
+              ka hota hai.
             </span>
           </p>
-          <p className="text-xs text-muted-foreground">
-            Auto Accept Panel • 100% client-side • Koi login nahi, koi tracking nahi
+          <p className="flex items-center gap-2 text-xs text-muted-foreground">
+            <Bookmark className="size-3" aria-hidden="true" />
+            CATCH ENGINE v4 • Zero-code bookmarklet system • Koi login nahi, koi tracking nahi
           </p>
         </div>
       </footer>

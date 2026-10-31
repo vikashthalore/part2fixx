@@ -14,11 +14,11 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Auto Accept Panel — ₹ Range Script Generator",
+  title: "CATCH ENGINE — Auto Accept System v4",
   description:
-    "Limit set karo, console script ya bookmarklet copy karo — auto accept apni range ke hisaab se. 100% client-side, koi login nahi.",
-  keywords: ["auto accept", "INR range", "console script", "bookmarklet"],
-  authors: [{ name: "Auto Accept Panel" }],
+    "Ek link, ek click — engine apne aap orders accept karega. Zero code, zero console, zero install. Range control + live HUD.",
+  keywords: ["catch engine", "auto accept", "bookmarklet", "zero code"],
+  authors: [{ name: "Catch Engine" }],
   icons: {
     icon: "https://z-cdn.chatglm.cn/z-ai/static/logo.svg",
   },
