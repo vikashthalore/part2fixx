@@ -1,0 +1,18 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "part2fixx",
+  "compatibility_date": "2026-12-28",
+  "observability": {
+    "enabled": true,
+    "logs": {
+      "enabled": true
+    }
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "catch_engine_db",
+      "database_id": "939bbc50-7fc2-4c63-9160-a944653e9b37"
+    }
+  ]
+}
