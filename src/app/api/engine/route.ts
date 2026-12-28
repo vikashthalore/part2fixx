@@ -3,7 +3,7 @@ import {
   verifyLinkPayload,
   type LinkPayload,
 } from '@/lib/link-signing'
-
+import { getCloudflareContext } from '@opennextjs/cloudflare'
 interface D1PreparedStatementLike {
   bind(...values: unknown[]): D1PreparedStatementLike
   first<T = Record<string, unknown>>(): Promise<T | null>
@@ -41,7 +41,15 @@ async function getEngineSource(req: Request): Promise<string> {
   return cachedEngineSource
 }
 
-function getD1Binding(): D1DatabaseLike | null {
+async function getD1Binding(): Promise<D1DatabaseLike | null> {
+  try {
+    const { env } = await getCloudflareContext({ async: true })
+    const db = (env as { DB?: D1DatabaseLike } | undefined)?.DB
+    if (db) return db
+  } catch {
+    // Fallback below if running outside OpenNext context
+  }
+
   const g = globalThis as unknown as {
     DB?: D1DatabaseLike
     __env__?: { DB?: D1DatabaseLike }
@@ -115,7 +123,7 @@ export async function GET(req: Request) {
   /* ---------- Cloudflare D1 One-Time Activation & Device Lock ---------- */
   const requiresLock = bindParam === 1 || Boolean(passHashParam)
   if (requiresLock) {
-    const db = getD1Binding()
+    const db = await getD1Binding()
     if (!db) {
       return denyScript('DB BINDING MISSING', 503)
     }
