@@ -4,16 +4,19 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import {
   AlertTriangle,
-  Bookmark,
   Check,
+  Clock,
   Copy,
   FlaskConical,
   Gauge,
+  KeyRound,
   Link2,
   Lock,
   MousePointerClick,
+  Plus,
   Rocket,
   ShieldCheck,
+  Trash2,
   Zap,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -25,6 +28,23 @@ import { cn } from '@/lib/utils'
 import { buildBookmarklet, buildEngineUrl, formatINR, shortK } from '@/lib/accept-script'
 
 type PresetId = '5k' | '10-20' | '10-30' | '20-50' | 'custom'
+
+type GeneratedLinkItem = {
+  id: string
+  label: string
+  min: number
+  max: number | null
+  expiryDays: number
+  createdAt: number
+  expiresAt: number
+  maxClicks24h: number
+  bind: boolean
+  hasPassword: boolean
+  passHash?: string
+  sig: string
+  url: string
+  engineUrl: string
+}
 
 const PRESETS: {
   id: PresetId
@@ -39,7 +59,9 @@ const PRESETS: {
   { id: '20-50', label: '₹20k–50k', hint: '20 se 50k', min: 20000, max: 50000 },
 ]
 
-const STORAGE_KEY = 'aa-panel-config-v1'
+const STORAGE_KEY = 'aa-panel-config-v3'
+const LINKS_STORAGE_KEY = 'aa-panel-links-v3'
+const DAY_MS = 24 * 60 * 60 * 1000
 
 async function copyText(text: string): Promise<boolean> {
   try {
@@ -65,25 +87,68 @@ async function copyText(text: string): Promise<boolean> {
   }
 }
 
+async function sha256Hex(input: string): Promise<string> {
+  const bytes = new TextEncoder().encode(input)
+  const digest = await crypto.subtle.digest('SHA-256', bytes)
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('')
+}
+
 export default function Home() {
+  /* Main screen env-password gate */
+  const [gateChecked, setGateChecked] = useState(false)
+  const [unlocked, setUnlocked] = useState(false)
+  const [gatePassword, setGatePassword] = useState('')
+  const [gateError, setGateError] = useState('')
+  const [gateLoading, setGateLoading] = useState(false)
+
+  /* Range & Link config */
   const [preset, setPreset] = useState<PresetId>('10-30')
   const [minStr, setMinStr] = useState('10000')
   const [maxStr, setMaxStr] = useState('30000')
   const [noUpper, setNoUpper] = useState(false)
-  const [copied, setCopied] = useState(false)
+
+  const [expiryDaysStr, setExpiryDaysStr] = useState('30')
+  const [maxClicks24hStr, setMaxClicks24hStr] = useState('1000')
+  const [linkLabel, setLinkLabel] = useState('')
+
+  /* First-time activation password + D1 device lock */
+  const [activationPass, setActivationPass] = useState('')
+  const [bindDevice, setBindDevice] = useState(true)
+
+  const [links, setLinks] = useState<GeneratedLinkItem[]>([])
+  const [activeLinkId, setActiveLinkId] = useState<string>('')
+  const [copiedId, setCopiedId] = useState<string>('')
+  const [signing, setSigning] = useState(false)
   const [origin, setOrigin] = useState('')
 
   const bmRef = useRef<HTMLAnchorElement>(null)
-  /* localStorage hydrate hone tak save effect ko rokta hai — warna mount par
-     defaults saved data ko overwrite kar dete (race condition) */
   const hydratedRef = useRef(false)
 
-  /* engine isi domain se load hoga — origin sirf browser me pata hota hai */
+  useEffect(() => {
+    let cancelled = false
+    fetch('/api/gate', { cache: 'no-store' })
+      .then((r) => r.json())
+      .then((d) => {
+        if (cancelled) return
+        setUnlocked(Boolean(d?.unlocked))
+      })
+      .catch(() => {
+        if (!cancelled) setUnlocked(false)
+      })
+      .finally(() => {
+        if (!cancelled) setGateChecked(true)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
   useEffect(() => {
     setOrigin(window.location.origin)
   }, [])
 
-  /* saved config load (hydration-safe: microtask me) */
   useEffect(() => {
     queueMicrotask(() => {
       try {
@@ -94,6 +159,17 @@ export default function Home() {
           if (typeof s.minStr === 'string') setMinStr(s.minStr)
           if (typeof s.maxStr === 'string') setMaxStr(s.maxStr)
           if (typeof s.noUpper === 'boolean') setNoUpper(s.noUpper)
+          if (typeof s.expiryDaysStr === 'string') setExpiryDaysStr(s.expiryDaysStr)
+          if (typeof s.maxClicks24hStr === 'string') setMaxClicks24hStr(s.maxClicks24hStr)
+          if (typeof s.bindDevice === 'boolean') setBindDevice(s.bindDevice)
+        }
+        const rawLinks = localStorage.getItem(LINKS_STORAGE_KEY)
+        if (rawLinks) {
+          const parsed = JSON.parse(rawLinks)
+          if (Array.isArray(parsed)) {
+            setLinks(parsed)
+            if (parsed[0]?.id) setActiveLinkId(parsed[0].id)
+          }
         }
       } catch {
         /* ignore */
@@ -103,21 +179,45 @@ export default function Home() {
     })
   }, [])
 
-  /* config save — sirf hydrate ke baad */
   useEffect(() => {
     if (!hydratedRef.current) return
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify({ preset, minStr, maxStr, noUpper }))
+      localStorage.setItem(
+        STORAGE_KEY,
+        JSON.stringify({
+          preset,
+          minStr,
+          maxStr,
+          noUpper,
+          expiryDaysStr,
+          maxClicks24hStr,
+          bindDevice,
+        }),
+      )
     } catch {
       /* ignore */
     }
-  }, [preset, minStr, maxStr, noUpper])
+  }, [preset, minStr, maxStr, noUpper, expiryDaysStr, maxClicks24hStr, bindDevice])
+
+  useEffect(() => {
+    if (!hydratedRef.current) return
+    try {
+      localStorage.setItem(LINKS_STORAGE_KEY, JSON.stringify(links))
+    } catch {
+      /* ignore */
+    }
+  }, [links])
 
   const minNum = parseInt(minStr.replace(/[^\d]/g, ''), 10)
   const maxNum = parseInt(maxStr.replace(/[^\d]/g, ''), 10)
+  const expiryDaysNum = parseInt(expiryDaysStr.replace(/[^\d]/g, ''), 10)
+  const maxClicks24hNum = parseInt(maxClicks24hStr.replace(/[^\d]/g, ''), 10)
+
   const validMin = Number.isFinite(minNum) && minNum > 0
   const validMax = noUpper || (Number.isFinite(maxNum) && maxNum > 0)
   const rangeOk = noUpper ? validMin : validMin && validMax && maxNum >= minNum
+  const validExpiry = Number.isFinite(expiryDaysNum) && expiryDaysNum >= 1 && expiryDaysNum <= 3650
+  const validCap24h = Number.isFinite(maxClicks24hNum) && maxClicks24hNum >= 1
 
   const error = !validMin
     ? 'Pehle MIN amount daalo (0 se bada number).'
@@ -125,31 +225,62 @@ export default function Home() {
       ? 'MAX amount daalo, ya "Upar koi limit nahi" on karo.'
       : !noUpper && maxNum < minNum
         ? 'MAX, MIN se chhota nahi ho sakta.'
-        : null
+        : !validExpiry
+          ? 'Link days 1 se 3650 ke beech daalo (e.g. 30).'
+          : !validCap24h
+            ? '24h max clicks kam se kam 1 daalo (e.g. 1000).'
+            : null
 
-  /* bookmarklet loader-link — engine ka code isme NAHI hota,
-     sirf 1-line loader hota hai jo engine.js server se uthata hai */
-  const bookmarkletUrl = useMemo(
-    () => (origin && rangeOk ? buildBookmarklet(origin, { min: minNum, max: noUpper ? null : maxNum }) : ''),
-    [origin, rangeOk, minNum, maxNum, noUpper],
+  const activeLink = useMemo(
+    () => links.find((l) => l.id === activeLinkId) ?? links[0] ?? null,
+    [links, activeLinkId],
   )
 
-  const engineUrl = useMemo(
-    () => (origin && rangeOk ? buildEngineUrl(origin, { min: minNum, max: noUpper ? null : maxNum }) : ''),
-    [origin, rangeOk, minNum, maxNum, noUpper],
-  )
+  const draftBookmarkletUrl = useMemo(() => {
+    if (!origin || !rangeOk || !validExpiry || !validCap24h) return ''
+    return buildBookmarklet(origin, {
+      min: minNum,
+      max: noUpper ? null : maxNum,
+      lid: 'draft',
+      exp: Date.now() + expiryDaysNum * DAY_MS,
+      cap24h: maxClicks24hNum,
+      bind: bindDevice ? 1 : 0,
+    })
+  }, [
+    origin,
+    rangeOk,
+    validExpiry,
+    validCap24h,
+    minNum,
+    maxNum,
+    noUpper,
+    expiryDaysNum,
+    maxClicks24hNum,
+    bindDevice,
+  ])
 
-  /* bookmarklet href — React 19 javascript: URL block karta hai,
-     isliye DOM ke through set kar rahe hain. Invalid range par href hata
-     dete hain taki stale link drag na ho. */
+  const effectiveBookmarkletUrl = activeLink?.url || draftBookmarkletUrl
+  const effectiveEngineUrl =
+    activeLink?.engineUrl ||
+    (origin && rangeOk
+      ? buildEngineUrl(origin, {
+          min: minNum,
+          max: noUpper ? null : maxNum,
+          lid: 'draft',
+          exp: validExpiry ? Date.now() + expiryDaysNum * DAY_MS : null,
+          cap24h: validCap24h ? maxClicks24hNum : null,
+          bind: bindDevice ? 1 : 0,
+        })
+      : '')
+
   useEffect(() => {
     if (!bmRef.current) return
-    if (bookmarkletUrl) {
-      bmRef.current.setAttribute('href', bookmarkletUrl)
+    if (effectiveBookmarkletUrl) {
+      bmRef.current.setAttribute('href', effectiveBookmarkletUrl)
     } else {
       bmRef.current.removeAttribute('href')
     }
-  }, [bookmarkletUrl])
+  }, [effectiveBookmarkletUrl])
 
   const rangeLabel = rangeOk
     ? noUpper
@@ -164,21 +295,182 @@ export default function Home() {
     if (p.max !== null) setMaxStr(String(p.max))
   }
 
-  async function handleCopyLink() {
-    if (!bookmarkletUrl) return
-    const ok = await copyText(bookmarkletUrl)
-    if (ok) {
-      setCopied(true)
-      setTimeout(() => setCopied(false), 2000)
-      toast.success('Engine link copy ho gaya — ab Bookmark Manager me naya bookmark banao')
-    } else {
-      toast.error('Copy nahi hua — link par right-click karke "Copy link address" try karo')
+  async function handleGenerateLink() {
+    if (!origin || error || signing) {
+      if (error) toast.error(error)
+      return
     }
+
+    setSigning(true)
+    try {
+      const id = `lnk_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
+      const createdAt = Date.now()
+      const expiresAt = createdAt + expiryDaysNum * DAY_MS
+      const maxVal = noUpper ? null : maxNum
+      const trimmedPass = activationPass.trim()
+      const passHash = trimmedPass ? await sha256Hex(`pass:${id}:${trimmedPass}`) : undefined
+      const bindFlag: 0 | 1 = bindDevice || Boolean(passHash) ? 1 : 0
+
+      const res = await fetch('/api/links/sign', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          lid: id,
+          min: minNum,
+          max: maxVal,
+          exp: expiresAt,
+          cap24h: maxClicks24hNum,
+          ...(passHash ? { passHash } : {}),
+          bind: bindFlag,
+        }),
+      })
+      const data = await res.json().catch(() => null)
+      if (!res.ok || !data?.ok || !data?.sig) {
+        toast.error(data?.error || 'Link sign nahi ho paya')
+        return
+      }
+
+      const config = {
+        min: minNum,
+        max: maxVal,
+        lid: id,
+        exp: expiresAt,
+        cap24h: maxClicks24hNum,
+        ...(passHash ? { passHash } : {}),
+        bind: bindFlag,
+        sig: String(data.sig),
+      }
+
+      const item: GeneratedLinkItem = {
+        id,
+        label:
+          linkLabel.trim() ||
+          `Link #${links.length + 1} (${expiryDaysNum}d / ${maxClicks24hNum}·24h)`,
+        min: minNum,
+        max: maxVal,
+        expiryDays: expiryDaysNum,
+        createdAt,
+        expiresAt,
+        maxClicks24h: maxClicks24hNum,
+        bind: bindFlag === 1,
+        hasPassword: Boolean(passHash),
+        passHash,
+        sig: String(data.sig),
+        url: buildBookmarklet(origin, config),
+        engineUrl: buildEngineUrl(origin, config),
+      }
+
+      setLinks((prev) => [item, ...prev])
+      setActiveLinkId(item.id)
+      setLinkLabel('')
+      setActivationPass('')
+      toast.success(
+        `Signed link ready (${expiryDaysNum}d${bindFlag === 1 ? ', D1 device-locked' : ''})`,
+      )
+    } catch {
+      toast.error('Signing API se connect nahi ho paya')
+    } finally {
+      setSigning(false)
+    }
+  }
+
+  async function handleCopyLink(url: string, id: string) {
+    if (!url) return
+    const ok = await copyText(url)
+    if (ok) {
+      setCopiedId(id)
+      setTimeout(() => setCopiedId(''), 2000)
+      toast.success('Engine link copy ho gaya')
+    } else {
+      toast.error('Copy nahi hua — right-click karke "Copy link address" try karo')
+    }
+  }
+
+  function handleDeleteLink(id: string) {
+    setLinks((prev) => {
+      const next = prev.filter((l) => l.id !== id)
+      if (activeLinkId === id) setActiveLinkId(next[0]?.id || '')
+      return next
+    })
+  }
+
+  async function handleUnlock(e: React.FormEvent) {
+    e.preventDefault()
+    setGateError('')
+    setGateLoading(true)
+    try {
+      const res = await fetch('/api/gate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: gatePassword }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok || !data?.ok) {
+        setGateError(data?.error || 'Password galat hai')
+      } else {
+        setUnlocked(true)
+        setGatePassword('')
+      }
+    } catch {
+      setGateError('Server se connect nahi ho paya')
+    } finally {
+      setGateLoading(false)
+    }
+  }
+
+  if (!gateChecked) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-background text-sm text-muted-foreground">
+        Checking access…
+      </div>
+    )
+  }
+
+  if (!unlocked) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-background px-4 text-foreground">
+        <form
+          onSubmit={handleUnlock}
+          className="w-full max-w-sm space-y-4 rounded-2xl border border-border/60 bg-card p-6 shadow-xl"
+        >
+          <div className="flex items-center gap-2.5">
+            <span className="flex size-9 items-center justify-center rounded-xl bg-primary/15 text-primary">
+              <KeyRound className="size-4" />
+            </span>
+            <div>
+              <h1 className="text-base font-bold">CATCH ENGINE ACCESS</h1>
+              <p className="text-xs text-muted-foreground">Main panel password (.env)</p>
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <Label htmlFor="gate-pass">Password</Label>
+            <Input
+              id="gate-pass"
+              type="password"
+              autoFocus
+              value={gatePassword}
+              onChange={(e) => setGatePassword(e.target.value)}
+              placeholder="Enter access password"
+            />
+          </div>
+
+          {gateError && (
+            <p className="text-xs font-medium text-destructive" role="alert">
+              {gateError}
+            </p>
+          )}
+
+          <Button type="submit" className="w-full font-bold" disabled={gateLoading || !gatePassword}>
+            {gateLoading ? 'Verifying…' : 'Unlock Panel'}
+          </Button>
+        </form>
+      </div>
+    )
   }
 
   return (
     <div className="flex min-h-screen flex-col bg-background text-foreground">
-      {/* ============ HEADER ============ */}
       <header className="sticky top-0 z-40 border-b border-border/60 bg-background/85 backdrop-blur">
         <div className="mx-auto flex h-14 w-full max-w-6xl items-center justify-between px-4 sm:px-6">
           <div className="flex items-center gap-2.5">
@@ -188,15 +480,13 @@ export default function Home() {
             <span className="text-sm font-bold tracking-widest sm:text-base">CATCH ENGINE</span>
           </div>
           <Badge variant="outline" className="border-primary/40 text-primary">
-            v4 • ZERO-CODE SYSTEM
+            v4 • D1 DEVICE-LOCK
           </Badge>
         </div>
       </header>
 
-      {/* ============ MAIN ============ */}
       <main className="w-full flex-1">
         <div className="mx-auto w-full max-w-6xl space-y-8 px-4 py-8 sm:px-6 sm:py-10">
-          {/* Hero */}
           <section className="space-y-3">
             <h1 className="text-2xl font-extrabold tracking-tight sm:text-4xl">
               Ek link. Ek click.{' '}
@@ -205,38 +495,20 @@ export default function Home() {
               </span>
             </h1>
             <p className="max-w-3xl text-sm text-muted-foreground sm:text-base">
-              Na console, na paste, na install — code ka pata kabhi nahi chalega. Bookmarks me
-              ENGINE link daalo, apni site par click karo, bas. Orders apne aap accept hone
-              lagenge.
+              Multiple signed links generate karo with custom validity days, 24h cap, aur optional
+              first-time activation password + Cloudflare D1 device lock.
             </p>
-            <div className="flex flex-wrap gap-2 pt-1">
-              {['⚡ instant start', '⏱ <16ms reaction loop', '🔒 code 100% hidden', '🚫 no login'].map(
-                (chip) => (
-                  <span
-                    key={chip}
-                    className="rounded-full border border-primary/30 bg-primary/10 px-3 py-1 text-xs font-semibold text-primary"
-                  >
-                    {chip}
-                  </span>
-                ),
-              )}
-            </div>
           </section>
 
           <div className="grid items-start gap-6 lg:grid-cols-2">
-            {/* ---------- CARD 1: RANGE ---------- */}
             <section className="min-w-0 rounded-2xl border border-border/60 bg-card p-5 sm:p-6">
               <div className="mb-4 flex items-center gap-2">
                 <span className="flex size-6 items-center justify-center rounded-full bg-primary text-xs font-bold text-primary-foreground">
                   1
                 </span>
-                <h2 className="text-base font-bold sm:text-lg">Range Set Karo</h2>
+                <h2 className="text-base font-bold sm:text-lg">Range & Link Rules</h2>
               </div>
-              <p className="mb-4 text-sm text-muted-foreground">
-                Engine sirf isi range ke orders pakdega — baaki ko chhod dega.
-              </p>
 
-              {/* Preset chips */}
               <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3" role="group" aria-label="Preset ranges">
                 {PRESETS.map((p) => (
                   <button
@@ -258,7 +530,6 @@ export default function Home() {
                 ))}
               </div>
 
-              {/* Custom inputs */}
               <div className="mt-5 space-y-4">
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <div className="space-y-1.5">
@@ -304,11 +575,72 @@ export default function Home() {
                   </div>
                 </div>
 
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="aa-days" className="flex items-center gap-1.5">
+                      <Clock className="size-3.5 text-primary" /> Link Validity (Days)
+                    </Label>
+                    <Input
+                      id="aa-days"
+                      inputMode="numeric"
+                      autoComplete="off"
+                      value={expiryDaysStr}
+                      onChange={(e) => setExpiryDaysStr(e.target.value)}
+                      placeholder="30"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="aa-cap24h" className="flex items-center gap-1.5">
+                      <MousePointerClick className="size-3.5 text-primary" /> Max Clicks / 24h
+                    </Label>
+                    <Input
+                      id="aa-cap24h"
+                      inputMode="numeric"
+                      autoComplete="off"
+                      value={maxClicks24hStr}
+                      onChange={(e) => setMaxClicks24hStr(e.target.value)}
+                      placeholder="1000"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="aa-pass" className="flex items-center gap-1.5">
+                      <KeyRound className="size-3.5 text-primary" /> Activation Password (optional)
+                    </Label>
+                    <Input
+                      id="aa-pass"
+                      type="password"
+                      autoComplete="off"
+                      value={activationPass}
+                      onChange={(e) => setActivationPass(e.target.value)}
+                      placeholder="First-time pass"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="aa-label">Link Tag / Label (optional)</Label>
+                    <Input
+                      id="aa-label"
+                      value={linkLabel}
+                      onChange={(e) => setLinkLabel(e.target.value)}
+                      placeholder="e.g. Client A - 30d"
+                    />
+                  </div>
+                </div>
+
                 <div className="flex items-center justify-between gap-3 rounded-xl border border-border/60 bg-secondary/30 px-4 py-3">
-                  <Label
-                    htmlFor="aa-noupper"
-                    className="cursor-pointer text-sm font-medium leading-snug"
-                  >
+                  <Label htmlFor="aa-bind" className="cursor-pointer text-sm font-medium leading-snug">
+                    First-device D1 lock
+                    <span className="block text-xs font-normal text-muted-foreground">
+                      Ek baar activate hone ke baad dusre PC/mobile par block
+                    </span>
+                  </Label>
+                  <Switch id="aa-bind" checked={bindDevice} onCheckedChange={setBindDevice} />
+                </div>
+
+                <div className="flex items-center justify-between gap-3 rounded-xl border border-border/60 bg-secondary/30 px-4 py-3">
+                  <Label htmlFor="aa-noupper" className="cursor-pointer text-sm font-medium leading-snug">
                     Upar koi limit nahi
                     <span className="block text-xs font-normal text-muted-foreground">
                       MIN se bada har amount auto-accept hoga
@@ -331,44 +663,37 @@ export default function Home() {
                   </p>
                 )}
 
-                <div
-                  className={cn(
-                    'rounded-xl border px-4 py-3 text-sm',
-                    rangeOk
-                      ? 'border-primary/40 bg-primary/10'
-                      : 'border-border/60 bg-secondary/30 opacity-60',
-                  )}
+                <Button
+                  type="button"
+                  onClick={handleGenerateLink}
+                  disabled={Boolean(error) || !origin || signing}
+                  className="w-full font-bold"
                 >
-                  <span className="font-medium">
-                    Engine is range me orders catch karega:{' '}
-                    <b className={rangeOk ? 'text-primary' : ''}>{rangeLabel}</b>
-                  </span>
-                </div>
+                  <Plus className="mr-1.5 size-4" />
+                  {signing
+                    ? 'Signing Link…'
+                    : `Generate Signed Link (${validExpiry ? `${expiryDaysNum}d` : '—'} • ${
+                        validCap24h ? `${maxClicks24hNum}/24h` : '—'
+                      })`}
+                </Button>
               </div>
             </section>
 
-            {/* ---------- CARD 2: INSTALL ENGINE ---------- */}
             <section className="min-w-0 rounded-2xl border border-border/60 bg-card p-5 sm:p-6">
               <div className="mb-4 flex items-center gap-2">
                 <span className="flex size-6 items-center justify-center rounded-full bg-primary text-xs font-bold text-primary-foreground">
                   2
                 </span>
-                <h2 className="text-base font-bold sm:text-lg">Engine Install Karo</h2>
+                <h2 className="text-base font-bold sm:text-lg">Install & Multiple Links</h2>
               </div>
-              <p className="mb-4 text-sm text-muted-foreground">
-                Neeche wale green button ko{' '}
-                <b className="text-foreground">drag karke Bookmarks Bar par chhodo</b> — bas, ho
-                gaya. Ye ek link hai, code nahi.
-              </p>
 
-              {/* Drag bookmarklet */}
               <a
                 ref={bmRef}
                 draggable
                 onDragStart={(e) => {
-                  if (!bookmarkletUrl) return
-                  e.dataTransfer.setData('text/uri-list', bookmarkletUrl)
-                  e.dataTransfer.setData('text/plain', bookmarkletUrl)
+                  if (!effectiveBookmarkletUrl) return
+                  e.dataTransfer.setData('text/uri-list', effectiveBookmarkletUrl)
+                  e.dataTransfer.setData('text/plain', effectiveBookmarkletUrl)
                   e.dataTransfer.effectAllowed = 'copyLink'
                 }}
                 onClick={(e) => {
@@ -378,7 +703,7 @@ export default function Home() {
                 className={cn(
                   'flex min-h-16 cursor-grab items-center justify-center gap-3 rounded-2xl border-2 border-dashed border-primary/50 bg-gradient-to-b from-primary/15 to-primary/5 px-4 py-4 text-base font-extrabold tracking-wide text-primary shadow-lg shadow-primary/10 transition-all hover:from-primary/25 hover:to-primary/10 active:cursor-grabbing',
                   'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-                  !bookmarkletUrl && 'pointer-events-none opacity-50',
+                  !effectiveBookmarkletUrl && 'pointer-events-none opacity-50',
                 )}
               >
                 <Rocket className="size-5 shrink-0" aria-hidden="true" />
@@ -392,68 +717,119 @@ export default function Home() {
                 </span>
               </a>
 
-              {/* Copy link alternative */}
-              <div className="mt-5 rounded-xl border border-border/60 bg-secondary/30 p-4">
-                <p className="mb-3 flex items-center gap-2 text-xs font-semibold text-foreground">
-                  <Link2 className="size-3.5 text-primary" aria-hidden="true" />
-                  Drag nahi ho raha? Copy-Link method:
-                </p>
-                <ol className="mb-3 space-y-1.5 text-xs leading-relaxed text-muted-foreground">
-                  <li>
-                    1. Neeche <b className="text-foreground">Copy Link</b> dabao
-                  </li>
-                  <li>
-                    2. Browser me{' '}
-                    <kbd className="rounded border border-border bg-secondary px-1.5 py-0.5 font-mono text-[10px]">
-                      Ctrl+Shift+O
-                    </kbd>{' '}
-                    → Bookmarks Manager → ⋮ → <b className="text-foreground">Add new bookmark</b>
-                  </li>
-                  <li>3. Name: <b className="text-foreground">START ENGINE</b> • URL field me paste karo → Save</li>
-                </ol>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  className="min-h-9 w-full text-xs font-bold"
-                  disabled={!bookmarkletUrl}
-                  onClick={handleCopyLink}
-                >
-                  {copied ? (
-                    <>
-                      <Check className="size-4" aria-hidden="true" /> Copy Ho Gaya!
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="size-4" aria-hidden="true" /> Copy Engine Link
-                    </>
-                  )}
-                </Button>
-                <p className="mt-2.5 text-[11px] leading-relaxed text-muted-foreground">
-                  💡 Agar paste karte waqt shuru ka{' '}
-                  <code className="rounded bg-secondary px-1 font-mono text-[10px]">javascript:</code>{' '}
-                  hat jaye to usse manually type karke add karo — warna link kaam nahi karega.
-                </p>
+              <div className="mt-4 flex items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                  <Link2 className="size-3.5 text-primary" /> Generated Links ({links.length})
+                </span>
+                {activeLink && (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    className="h-8 text-xs font-bold"
+                    onClick={() => handleCopyLink(activeLink.url, activeLink.id)}
+                  >
+                    {copiedId === activeLink.id ? (
+                      <>
+                        <Check className="mr-1 size-3.5" /> Copied
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="mr-1 size-3.5" /> Copy Active Link
+                      </>
+                    )}
+                  </Button>
+                )}
               </div>
 
-              {engineUrl && (
-                <p className="mt-3 truncate text-[11px] text-muted-foreground" title={engineUrl}>
-                  Engine source: <code className="font-mono">{engineUrl}</code>
+              <div className="mt-3 max-h-60 space-y-2 overflow-y-auto pr-1">
+                {links.length === 0 ? (
+                  <p className="rounded-xl border border-border/60 bg-secondary/20 px-3 py-4 text-center text-xs text-muted-foreground">
+                    Abhi koi signed link generate nahi hua — upar <b>Generate Signed Link</b> dabao.
+                  </p>
+                ) : (
+                  links.map((item) => {
+                    const isExpired = Date.now() > item.expiresAt
+                    const isSelected = activeLink?.id === item.id
+                    return (
+                      <div
+                        key={item.id}
+                        onClick={() => setActiveLinkId(item.id)}
+                        className={cn(
+                          'flex cursor-pointer items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-xs transition-colors',
+                          isSelected
+                            ? 'border-primary/60 bg-primary/10'
+                            : 'border-border/60 bg-secondary/25 hover:bg-secondary/40',
+                        )}
+                      >
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="flex items-center gap-1.5">
+                            <span className="truncate font-bold">{item.label}</span>
+                            <Badge
+                              variant={isExpired ? 'destructive' : 'outline'}
+                              className="h-4 px-1.5 text-[10px]"
+                            >
+                              {isExpired ? 'Expired' : `${item.expiryDays}d`}
+                            </Badge>
+                            {item.bind && (
+                              <Badge variant="secondary" className="h-4 px-1.5 text-[10px]">
+                                <Lock className="mr-0.5 size-2.5" /> Locked
+                              </Badge>
+                            )}
+                          </div>
+                          <p className="text-[11px] text-muted-foreground">
+                            24h cap: <b>{item.maxClicks24h}</b> • Exp:{' '}
+                            {new Date(item.expiresAt).toLocaleDateString()}
+                            {item.hasPassword ? ' • Pass set' : ''}
+                          </p>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1">
+                          <Button
+                            size="icon"
+                            variant="ghost"
+                            className="size-7"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              handleCopyLink(item.url, item.id)
+                            }}
+                            title="Copy link"
+                          >
+                            {copiedId === item.id ? (
+                              <Check className="size-3.5 text-primary" />
+                            ) : (
+                              <Copy className="size-3.5" />
+                            )}
+                          </Button>
+                          <Button
+                            size="icon"
+                            variant="ghost"
+                            className="size-7 text-destructive"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              handleDeleteLink(item.id)
+                            }}
+                            title="Delete link"
+                          >
+                            <Trash2 className="size-3.5" />
+                          </Button>
+                        </div>
+                      </div>
+                    )
+                  })
+                )}
+              </div>
+
+              {effectiveEngineUrl && (
+                <p className="mt-3 truncate text-[11px] text-muted-foreground" title={effectiveEngineUrl}>
+                  Engine source: <code className="font-mono">{effectiveEngineUrl}</code>
                 </p>
               )}
             </section>
 
-            {/* ---------- CARD 3: HUD PREVIEW + DEMO ---------- */}
             <section className="min-w-0 rounded-2xl border border-border/60 bg-card p-5 sm:p-6">
               <div className="mb-4 flex items-center gap-2">
                 <Gauge className="size-5 text-primary" aria-hidden="true" />
                 <h2 className="text-base font-bold sm:text-lg">Site Par Aisa Dikhega</h2>
               </div>
-              <p className="mb-4 text-sm text-muted-foreground">
-                Engine start hote hi screen ke corner me ye live control panel khul jayega —
-                status, speed, reaction time, sab real-time.
-              </p>
-
-              {/* Engine HUD mock */}
               <div
                 className="mx-auto w-full max-w-[280px] rounded-2xl font-mono text-xs shadow-2xl"
                 style={{
@@ -461,28 +837,18 @@ export default function Home() {
                   border: '1px solid rgba(16,185,129,.45)',
                   color: '#e7fff3',
                 }}
-                aria-label="Engine HUD preview"
               >
                 <div
-                  className="flex items-center gap-2 rounded-t-2xl px-3 py-2.5"
+                  className="flex items-center justify-between rounded-t-2xl px-3 py-2.5"
                   style={{ background: 'rgba(16,185,129,.10)' }}
                 >
-                  <span className="relative flex size-2">
-                    <span className="absolute inline-flex size-full animate-ping rounded-full bg-emerald-400 opacity-60" />
-                    <span className="relative inline-flex size-2 rounded-full bg-emerald-500" />
-                  </span>
                   <span className="text-[11px] font-bold tracking-[0.12em]">CATCH ENGINE</span>
-                  <span
-                    className="rounded border px-1 py-px text-[9px]"
-                    style={{ color: '#34d399', borderColor: 'rgba(52,211,153,.4)' }}
-                  >
-                    v4
+                  <span className="text-[10px] text-emerald-300">
+                    {activeLink ? `${activeLink.maxClicks24h}/24h` : `${maxClicks24hNum || 1000}/24h`}
                   </span>
                 </div>
                 <div className="space-y-2 p-3">
-                  <p className="text-[11px] font-bold tracking-wide text-emerald-400">
-                    HUNTING ORDERS…
-                  </p>
+                  <p className="text-[11px] font-bold text-emerald-400">HUNTING ORDERS…</p>
                   <p className="text-[10px] text-emerald-200/60">RANGE {rangeLabel}</p>
                   <div className="flex gap-1.5">
                     {[
@@ -503,27 +869,9 @@ export default function Home() {
                       </div>
                     ))}
                   </div>
-                  <div
-                    className="rounded-lg px-2 py-1.5 text-[10px] leading-relaxed text-emerald-300/70"
-                    style={{ background: 'rgba(0,0,0,.28)' }}
-                  >
-                    — waiting for orders —
-                  </div>
-                  <div className="flex gap-1.5 pt-0.5">
-                    <span
-                      className="flex-1 rounded-lg border py-1.5 text-center text-[10px] font-bold tracking-widest text-emerald-400"
-                      style={{ borderColor: 'rgba(16,185,129,.4)' }}
-                    >
-                      RANGE
-                    </span>
-                    <span className="flex-1 rounded-lg bg-red-500 py-1.5 text-center text-[10px] font-bold tracking-widest text-white">
-                      STOP
-                    </span>
-                  </div>
                 </div>
               </div>
 
-              {/* Demo board CTA */}
               <a
                 href="/demo.html"
                 target="_blank"
@@ -532,106 +880,38 @@ export default function Home() {
               >
                 <FlaskConical className="size-5 shrink-0 text-amber-400" aria-hidden="true" />
                 <span className="text-xs leading-relaxed text-amber-100">
-                  <b>Pehle safe practice karo:</b> Demo Board par fake orders aate hain — apna
-                  ENGINE wahan test karo, zero risk.
+                  <b>Pehle safe practice karo:</b> Demo Board par fake orders aate hain.
                 </span>
               </a>
             </section>
 
-            {/* ---------- CARD 4: 3 STEPS ---------- */}
             <section className="min-w-0 rounded-2xl border border-border/60 bg-card p-5 sm:p-6">
               <div className="mb-4 flex items-center gap-2">
                 <span className="flex size-6 items-center justify-center rounded-full bg-primary text-xs font-bold text-primary-foreground">
                   3
                 </span>
-                <h2 className="text-base font-bold sm:text-lg">Bas 3 Kaam — Itna Hi</h2>
+                <h2 className="text-base font-bold sm:text-lg">Bas 3 Kaam</h2>
               </div>
-
-              <ol className="space-y-4">
-                {[
-                  {
-                    t: 'ENGINE button ko Bookmarks me daalo',
-                    d: 'Green button ko drag karke Bookmarks Bar par chhodo (ya Copy-Link method use karo). Ye ek baar ka kaam hai — hamesha ke liye.',
-                  },
-                  {
-                    t: 'Apni trading site kholo aur login karo',
-                    d: 'Jis site par Accept buttons hain, wahan apne account se login karo. Panel se koi connection nahi — login 100% tumhare aur site ke beech.',
-                  },
-                  {
-                    t: 'Bookmark par ek click — engine start',
-                    d: 'Corner me CATCH ENGINE panel khul jayega aur orders apne aap accept hone lagenge. Band karna ho to STOP dabao, dobara chalu karna ho to START.',
-                    note: 'Har click par engine server se latest version leta hai — update ki tension kabhi nahi.',
-                  },
-                ].map((s, i) => (
-                  <li key={i} className="flex gap-3">
-                    <span className="mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-full border border-primary/50 text-xs font-bold text-primary">
-                      {i + 1}
-                    </span>
-                    <div className="space-y-1">
-                      <p className="text-sm font-bold leading-snug">{s.t}</p>
-                      <p className="text-sm leading-relaxed text-muted-foreground">{s.d}</p>
-                      {s.note && (
-                        <p className="rounded-lg border border-primary/25 bg-primary/10 px-3 py-2 text-xs leading-relaxed text-emerald-200/90">
-                          ⚡ {s.note}
-                        </p>
-                      )}
-                    </div>
-                  </li>
-                ))}
+              <ol className="space-y-3 text-sm text-muted-foreground">
+                <li>1. Days, 24h cap, aur optional activation password set karke <b>Generate Signed Link</b> dabao.</li>
+                <li>2. Active link ko drag ya copy karke Bookmarks Bar me save karo.</li>
+                <li>3. Trading site par click karo — D1 lock + signature + expiry check karke chalega.</li>
               </ol>
             </section>
           </div>
 
-          {/* ---------- TRUST ---------- */}
           <section className="min-w-0 rounded-2xl border border-border/60 bg-card p-5 sm:p-6">
-            <div className="grid gap-6 sm:grid-cols-2">
-              <div>
-                <h3 className="mb-3 flex items-center gap-2 text-sm font-bold">
-                  <Zap className="size-4 text-primary" aria-hidden="true" /> Engine kya karta hai
-                </h3>
-                <ul className="space-y-2 text-sm text-muted-foreground">
-                  <li>✔️ Order dikhte hi instant Accept click (event-driven turbo loop)</li>
-                  <li>✔️ Confirm popup khud auto-OK — koi manual wait nahi</li>
-                  <li>✔️ Live HUD: accepted count, speed, reaction time, live log</li>
-                  <li>✔️ Range ke bahar ke orders ko safely skip karta hai</li>
-                </ul>
-              </div>
-              <div>
-                <h3 className="mb-3 flex items-center gap-2 text-sm font-bold">
-                  <ShieldCheck className="size-4 text-primary" aria-hidden="true" /> Kya NAHI karta
-                </h3>
-                <ul className="space-y-2 text-sm text-muted-foreground">
-                  <li className="flex items-start gap-2">
-                    <Lock className="mt-0.5 size-3.5 shrink-0 text-primary/70" aria-hidden="true" />
-                    Password ya login details kabhi nahi maangta
-                  </li>
-                  <li>🚫 Koi data bahar nahi bhejta — engine sirf click karta hai</li>
-                  <li>🚫 Cookie / privacy banners par kabhi click nahi karta</li>
-                  <li>🚫 Kuch install nahi hota — sirf ek bookmark link</li>
-                </ul>
-              </div>
+            <div className="flex items-center gap-2 text-sm font-bold">
+              <ShieldCheck className="size-4 text-primary" />
+              <span>Security & Persistence Notes</span>
             </div>
+            <p className="mt-2 text-xs text-muted-foreground">
+              HMAC signing `/api/links/sign` se hoti hai, aur first-device lock Cloudflare D1 (`DB` binding)
+              me `link_activations` table ke through enforce hota hai.
+            </p>
           </section>
         </div>
       </main>
-
-      {/* ============ FOOTER ============ */}
-      <footer className="mt-auto border-t border-border/60 bg-background pb-[max(env(safe-area-inset-bottom),1.5rem)] pt-5">
-        <div className="mx-auto w-full max-w-6xl space-y-3 px-4 sm:px-6">
-          <p className="flex items-start gap-2 text-xs leading-relaxed text-amber-200/80">
-            <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
-            <span>
-              <b>Disclaimer:</b> Ye tool sirf apne apne account par use karo. Kai platforms
-              auto-click tools ko rules ke against maante hain — account restriction ka risk user
-              ka hota hai.
-            </span>
-          </p>
-          <p className="flex items-center gap-2 text-xs text-muted-foreground">
-            <Bookmark className="size-3" aria-hidden="true" />
-            CATCH ENGINE v4 • Zero-code bookmarklet system • Koi login nahi, koi tracking nahi
-          </p>
-        </div>
-      </footer>
     </div>
   )
 }

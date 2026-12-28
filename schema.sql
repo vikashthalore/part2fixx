@@ -1,0 +1,1 @@
+npx wrangler d1 execute catch_engine_db --file=./schema.sql
