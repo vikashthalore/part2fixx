@@ -31,8 +31,31 @@ async function getEngineSource(req: Request): Promise<string> {
   const now = Date.now()
   if (cachedEngineSource && now - cachedAt < 5000) return cachedEngineSource
 
-  const origin = new URL(req.url).origin
-  const res = await fetch(`${origin}/engine.js`, { cache: 'no-store' })
+  const url = new URL(req.url)
+  const assetReq = new Request(`${url.origin}/engine.js`, {
+    headers: { 'Cache-Control': 'no-store' },
+  })
+
+  try {
+    const { env } = await getCloudflareContext({ async: true })
+    const assets = (
+      env as { ASSETS?: { fetch(input: Request | string): Promise<Response> } }
+        | undefined
+    )?.ASSETS
+
+    if (assets?.fetch) {
+      const assetRes = await assets.fetch(assetReq)
+      if (assetRes.ok) {
+        cachedEngineSource = await assetRes.text()
+        cachedAt = now
+        return cachedEngineSource
+      }
+    }
+  } catch {
+    // Fallback to HTTP fetch below
+  }
+
+  const res = await fetch(assetReq.url, { cache: 'no-store' })
   if (!res.ok) {
     throw new Error(`Failed to fetch engine.js: ${res.status}`)
   }
