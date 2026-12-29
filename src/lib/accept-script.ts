@@ -66,8 +66,8 @@ export function buildBookmarklet(origin: string, config: AcceptConfig): string {
 
   const needPassNow = hasPass || bindEnabled
   const passHtml = needPassNow
-    ? "<div id='ce-pw' style='display:'+(iB()?'none':'block')+'><label>PASS</label><input id='ce-p' type='password' placeholder='Password'></div>"
-    : ''
+  ? "'+ (iB() ? \"<div style='display:none'><input id='ce-p' type='password'></div>\" : \"<label>PASS</label><input id='ce-p' type='password' placeholder='Password'>\") +'"
+  : ''
 
   const css =
     "#ce-b{position:fixed;top:12px;right:12px;z-index:2147483647;background:#04160d;color:#34d399;border:1px solid #10b981;padding:8px 12px;border-radius:10px;font:600 12px system-ui}" +
