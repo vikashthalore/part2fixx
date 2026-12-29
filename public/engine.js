@@ -1,5 +1,5 @@
 /* ============================================================
-   CATCH ENGINE v4.2 — zero-rAF ultra-fast DOM runtime
+   CATCH ENGINE v4.3 — zero-reflow ultra-fast DOM runtime
    ============================================================ */
 (function () {
   'use strict';
@@ -151,7 +151,6 @@
 
   function fmt(n) { try { return n.toLocaleString('en-IN'); } catch (e) { return String(n); } }
   function tc(e) { try { return (e.textContent || e.value || '') + ''; } catch (e2) { return ''; } }
-  function it(e) { try { return (e.innerText || e.textContent || '') + ''; } catch (e2) { return ''; } }
   function now() { return (window.performance && performance.now) ? performance.now() : Date.now(); }
 
   var RE_AMT_1 = /(?:\u20b9|INR|Rs\.?)\s*([\d][\d.,]{0,11})/i;
@@ -228,10 +227,11 @@
     return (RE_ACCEPT.test(t) && RE_PROC.test(t)) || RE_ACCEPT_START.test(t);
   }
 
+  /* textContent-only parent lookup to avoid innerText layout flushes */
   function amountFor(btn) {
     var p = btn.parentElement;
-    for (var i = 0; i < 12 && p && p !== document.body; i++) {
-      var a = num(it(p));
+    for (var i = 0; i < 6 && p && p !== document.body; i++) {
+      var a = num(tc(p));
       if (a >= 0) return a;
       p = p.parentElement;
     }
@@ -276,9 +276,14 @@
   var mo = null;
   var pollTimer = null;
   var flashTimer = null;
+  var hudSyncQueued = false;
 
   var SELECTOR = 'button,a,[role="button"],input[type="button"],input[type="submit"]';
   var MODAL_SEL = '[role="dialog"],[role="alertdialog"],[class*="modal"],[class*="popup"],[class*="dialog"],[class*="confirm"],[class*="swal"]';
+
+  var scheduleMicro = typeof queueMicrotask === 'function'
+    ? queueMicrotask
+    : function (fn) { Promise.resolve().then(fn); };
 
   function clearBurstTimers() {
     activeBurstTimers.forEach(function (id) { clearTimeout(id); });
@@ -323,6 +328,20 @@
     }, 700);
   }
 
+  function syncHudAsync(amt, ms) {
+    if (hudSyncQueued) return;
+    hudSyncQueued = true;
+    scheduleMicro(function () {
+      hudSyncQueued = false;
+      if (els.accepted) els.accepted.textContent = String(accepted);
+      if (els.react) els.react.textContent = String(ms);
+      if (els.cap) els.cap.textContent = String(remaining24h());
+      pushLog('+ \u20b9' + fmt(amt) + '  (' + ms + 'ms)');
+      renderLog();
+      flash('CAUGHT \u20b9' + fmt(amt));
+    });
+  }
+
   function tryCatchButton(el) {
     if (!running || processed.has(el)) return false;
     if (hud && hud.contains(el)) return false;
@@ -339,13 +358,7 @@
     lastMs = Math.max(1, Math.round(now() - c0));
     accepted++;
     recordClick24h();
-
-    if (els.accepted) els.accepted.textContent = String(accepted);
-    if (els.react) els.react.textContent = String(lastMs);
-    if (els.cap) els.cap.textContent = String(remaining24h());
-    pushLog('+ \u20b9' + fmt(amt) + '  (' + lastMs + 'ms)');
-    renderLog();
-    flash('CAUGHT \u20b9' + fmt(amt));
+    syncHudAsync(amt, lastMs);
     return true;
   }
 
@@ -453,9 +466,6 @@
 
   /* ---------- ZERO-rAF TARGETED OBSERVER ---------- */
   var microQueued = false;
-  var scheduleMicro = typeof queueMicrotask === 'function'
-    ? queueMicrotask
-    : function (fn) { Promise.resolve().then(fn); };
 
   function queueFallbackScan() {
     if (microQueued || !running) return;
@@ -479,23 +489,19 @@
         if (!n || n.nodeType !== 1) continue;
         if (hud && hud.contains(n)) continue;
         try {
-          // 1) Direct modal check
-          if (n.matches && n.matches(MODAL_SEL)) {
-            scanModalNode(n);
-          } else {
-            var subDlg = n.querySelectorAll ? n.querySelectorAll(MODAL_SEL) : null;
-            if (subDlg && subDlg.length) {
-              for (var k = 0; k < subDlg.length; k++) {
-                if (scanModalNode(subDlg[k])) break;
-              }
-            }
-          }
-          // 2) Direct button check (zero wait)
           if (n.matches && n.matches(SELECTOR)) {
             tryCatchButton(n);
           } else if (n.querySelectorAll) {
             var btns = n.querySelectorAll(SELECTOR);
             for (var b = 0; b < btns.length; b++) tryCatchButton(btns[b]);
+          }
+          if (n.matches && n.matches(MODAL_SEL)) {
+            scanModalNode(n);
+          } else if (n.querySelectorAll) {
+            var subDlg = n.querySelectorAll(MODAL_SEL);
+            for (var k = 0; k < subDlg.length; k++) {
+              if (scanModalNode(subDlg[k])) break;
+            }
           }
         } catch (e) {
           needFallback = true;
@@ -512,7 +518,7 @@
     mo.observe(document.body || document.documentElement, { childList: true, subtree: true });
   }
 
-  pollTimer = setInterval(function () { if (running) { scan(); modalPass(); } }, 300);
+  pollTimer = setInterval(function () { if (running) { scan(); modalPass(); } }, 350);
   document.addEventListener('visibilitychange', function () {
     if (!document.hidden && running) { scan(); modalPass(); }
   });
@@ -584,7 +590,7 @@
       '<div id="ce-head">' +
         '<span id="ce-dot"></span>' +
         '<span id="ce-title">CATCH ENGINE</span>' +
-        '<span id="ce-ver">v4.2</span>' +
+        '<span id="ce-ver">v4.3</span>' +
         '<button id="ce-hide" title="Minimize">\u2013</button>' +
       '</div>' +
       '<div id="ce-body">' +
