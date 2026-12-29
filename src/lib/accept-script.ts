@@ -49,27 +49,58 @@ export function buildBookmarklet(origin: string, config: AcceptConfig): string {
   const defMax = config.max === null ? '' : String(Math.max(defMin, Math.floor(config.max)))
   const allowModal = config.allowUserRange !== false
 
-  const bootPayload = JSON.stringify({
-    src: srcBase,
-    lid,
-    min: defMin,
-    max: defMax,
-    bind: bindEnabled ? 1 : 0,
-    pass: hasPass || bindEnabled ? 1 : 0,
-    modal: allowModal ? 1 : 0,
-  })
+  const devHelper =
+    "var k='ce_dev_" + lid + "';" +
+    "var gD=function(){try{var v=localStorage.getItem(k);if(v&&v.length>=12)return v;v='dev_'+Math.random().toString(36).slice(2)+Date.now().toString(36);localStorage.setItem(k,v);return v}catch(e){return 'dev_fallback'}};" +
+    "var iB=function(){try{return localStorage.getItem(k+'_ok')==='1'}catch(e){return!1}};" +
+    "var mB=function(){try{localStorage.setItem(k+'_ok','1')}catch(e){}};" +
+    "var h2=function(t){if(!window.crypto||!crypto.subtle)return Promise.resolve('');return crypto.subtle.digest('SHA-256',new TextEncoder().encode(t)).then(function(b){return Array.from(new Uint8Array(b)).map(function(x){return x.toString(16).padStart(2,'0')}).join('')}).catch(function(){return ''})};"
 
-  // Tiny ASCII stub: sets boot config & loads engine (which renders the range/password modal)
+  const loaderDecl =
+    "var loadEngine=function(p){" +
+    "var sc=d.createElement('script');" +
+    "sc.src='" + srcBase + "'+Date.now()+'&dev='+encodeURIComponent(gD())+(p?'&pcheck='+encodeURIComponent(p):'');" +
+    "sc.onload=function(){" + (bindEnabled ? "mB();" : "") + "};" +
+    "sc.onerror=function(){s.textContent='ERR - lock/net check';s.style.color='#f87171';setTimeout(function(){s.remove()},4e3)};" +
+    "d.documentElement.appendChild(sc)};"
+
+  const needPassNow = hasPass || bindEnabled
+  const passHtml = needPassNow
+    ? "<div id='ce-pw' style='display:'+(iB()?'none':'block')+'><label>PASS</label><input id='ce-p' type='password' placeholder='Password'></div>"
+    : ''
+
+  const css =
+    "#ce-b{position:fixed;top:12px;right:12px;z-index:2147483647;background:#04160d;color:#34d399;border:1px solid #10b981;padding:8px 12px;border-radius:10px;font:600 12px system-ui}" +
+    "#ce-m{position:fixed;inset:0;z-index:2147483647;background:rgba(0,0,0,.65);display:flex;align-items:center;justify-content:center;font:13px system-ui}" +
+    "#ce-m .box{width:280px;background:#04160d;color:#e7fff3;border:1px solid #10b981;border-radius:12px;padding:14px}" +
+    "#ce-m label{display:block;font-size:11px;color:#9fb8ab;margin:6px 0 3px}" +
+    "#ce-m input{width:100%;box-sizing:border-box;padding:7px 9px;border-radius:8px;border:1px solid #10b98166;background:#020c08;color:#e7fff3}" +
+    "#ce-m .row{display:flex;gap:8px;margin-top:10px}" +
+    "#ce-go{flex:1;cursor:pointer;padding:8px;border:0;border-radius:8px;background:#10b981;color:#03150e;font-weight:700}" +
+    "#ce-sk{cursor:pointer;padding:8px 10px;border:1px solid #fff3;border-radius:8px;background:0;color:#cbd5e1}"
+
+  const modalCode = allowModal
+    ? "(function(){" +
+      "var o=d.getElementById('ce-m');if(o)o.remove();" +
+      "var st=d.createElement('style');st.textContent=\"" + css + "\";" +
+      "var w=d.createElement('div');w.id='ce-m';" +
+      "w.innerHTML=\"<div class='box'><b style='color:#34d399'>CATCH ENGINE</b><label>MIN</label><input id='ce-i1'><label>MAX</label><input id='ce-i2' placeholder='unlimited'>" +
+      passHtml +
+      "<div class='row'><button id='ce-go' type='button'>START</button><button id='ce-sk' type='button'>DEFAULT</button></div></div>\";" +
+      "d.documentElement.append(st,w);" +
+      "var i1=d.getElementById('ce-i1'),i2=d.getElementById('ce-i2'),ip=d.getElementById('ce-p');" +
+      "i1.value='" + defMin + "';i2.value='" + defMax + "';" +
+      "var pV=function(v){if(!v)return null;var s=String(v).toLowerCase().replace(/[,\\s\\u20b9inr+]/g,''),m=s.match(/^(\\d+(?:\\.\\d+)?)(k)?$/);if(!m)return null;var n=parseFloat(m[1]);return(!isFinite(n)||n<=0)?null:(m[2]?Math.round(n*1e3):Math.round(n))};" +
+      "var go=function(u){if(u){var mn=pV(i1.value),mx=pV(i2.value);if(mn!==null)window.__CE_OVERRIDE__={min:mn,max:(mx!==null&&mx>=mn)?mx:null}}var rp=ip&&ip.value?ip.value.trim():'';w.remove();st.remove();if(rp)h2('pass:" + lid + ":'+rp).then(loadEngine);else loadEngine('')};" +
+      "d.getElementById('ce-go').onclick=function(){go(1)};d.getElementById('ce-sk').onclick=function(){go(0)};" +
+      "[i1,i2,ip].forEach(function(el){if(el)el.onkeydown=function(e){if(e.key==='Enter')go(1)}});i1.focus()" +
+      "})();"
+    : "loadEngine('');"
+
   const stub =
-    "(function(){var d=document,id='ce-boot',o=d.getElementById(id);if(o)o.remove();" +
-    "var b=d.createElement('div');b.id=id;" +
-    "b.style.cssText='position:fixed;top:14px;right:14px;z-index:2147483647;background:#04160d;color:#34d399;border:1px solid #10b981;padding:8px 14px;border-radius:10px;font:600 12px system-ui';" +
-    "b.textContent='CE...';d.documentElement.appendChild(b);" +
-    "window.__CE_BOOT__=" + bootPayload + ";" +
-    "var s=d.createElement('script');" +
-    "s.src=window.__CE_BOOT__.src+Date.now()+'&dev='+encodeURIComponent((function(){try{var k='ce_dev_'+window.__CE_BOOT__.lid,v=localStorage.getItem(k);if(v&&v.length>=12)return v;v='dev_'+Math.random().toString(36).slice(2)+Date.now().toString(36);localStorage.setItem(k,v);return v}catch(e){return 'dev_fallback'}})());" +
-    "s.onerror=function(){b.textContent='ERR';b.style.color='#f87171';setTimeout(function(){b.remove()},4000)};" +
-    "d.documentElement.appendChild(s)})();"
+    "(function(){var d=document,s=d.getElementById('ce-b');if(s)s.remove();" +
+    "s=d.createElement('div');s.id='ce-b';s.textContent='CE booting...';d.documentElement.appendChild(s);" +
+    devHelper + loaderDecl + modalCode + "})();"
 
   return 'javascript:' + encodeURIComponent(stub)
 }
