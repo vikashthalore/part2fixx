@@ -1,5 +1,5 @@
 /* ============================================================
-   CATCH ENGINE v4.1 — ultra-fast remote runtime + expiry + 24h cap
+   CATCH ENGINE v4.2 — zero-rAF ultra-fast DOM runtime
    ============================================================ */
 (function () {
   'use strict';
@@ -154,10 +154,17 @@
   function it(e) { try { return (e.innerText || e.textContent || '') + ''; } catch (e2) { return ''; } }
   function now() { return (window.performance && performance.now) ? performance.now() : Date.now(); }
 
+  var RE_AMT_1 = /(?:\u20b9|INR|Rs\.?)\s*([\d][\d.,]{0,11})/i;
+  var RE_AMT_2 = /([\d][\d\s.,]{0,11})\s*(?:\u20b9|INR|Rs\.?)/i;
+  var RE_ACCEPT = /accept/;
+  var RE_PROC = /processing/;
+  var RE_ACCEPT_START = /^accept\b/;
+  var RE_MODAL_OK = /accept|confirm|continue|process|yes|ok\b|proceed|approve/;
+  var RE_MODAL_NO = /cancel|close|decline|later|dismiss/;
+
   function num(t) {
     var s = String(t).replace(/\u00a0/g, ' ');
-    var m = s.match(/(?:\u20b9|INR|Rs\.?)\s*([\d][\d.,]{0,11})/i)
-         || s.match(/([\d][\d\s.,]{0,11})\s*(?:\u20b9|INR|Rs\.?)/i);
+    var m = s.match(RE_AMT_1) || s.match(RE_AMT_2);
     if (!m) return -1;
     var d = m[1].replace(/\s/g, '');
     var lc = d.lastIndexOf(','), ld = d.lastIndexOf('.');
@@ -218,7 +225,7 @@
     var t = labelOf(el);
     if (!t) return false;
     if (t.indexOf('cookie') !== -1 || t.indexOf('consent') !== -1 || t.indexOf('privacy') !== -1) return false;
-    return (/accept/.test(t) && /processing/.test(t)) || /^accept\b/.test(t);
+    return (RE_ACCEPT.test(t) && RE_PROC.test(t)) || RE_ACCEPT_START.test(t);
   }
 
   function amountFor(btn) {
@@ -231,7 +238,7 @@
     return -1;
   }
 
-  /* ultra-fast click path: direct click first, fallback pointer sequence if needed */
+  /* ultra-fast click path */
   function fireClick(el) {
     try {
       if (typeof el.click === 'function') {
@@ -269,6 +276,9 @@
   var mo = null;
   var pollTimer = null;
   var flashTimer = null;
+
+  var SELECTOR = 'button,a,[role="button"],input[type="button"],input[type="submit"]';
+  var MODAL_SEL = '[role="dialog"],[role="alertdialog"],[class*="modal"],[class*="popup"],[class*="dialog"],[class*="confirm"],[class*="swal"]';
 
   function clearBurstTimers() {
     activeBurstTimers.forEach(function (id) { clearTimeout(id); });
@@ -313,9 +323,33 @@
     }, 700);
   }
 
-  /* ---------- CORE SCAN ---------- */
-  var SELECTOR = 'button,a,[role="button"],input[type="button"],input[type="submit"]';
+  function tryCatchButton(el) {
+    if (!running || processed.has(el)) return false;
+    if (hud && hud.contains(el)) return false;
+    if (!isAcceptBtn(el)) { processed.add(el); return false; }
+    if (!visible(el)) return false;
+    var amt = amountFor(el);
+    if (amt < 0 || !inRange(amt)) { processed.add(el); return false; }
+    if (isExpired()) { blockEngine('LINK EXPIRED'); return false; }
+    if (remaining24h() <= 0) { blockEngine('24H CAP REACHED'); return false; }
 
+    processed.add(el);
+    var c0 = now();
+    fireClick(el);
+    lastMs = Math.max(1, Math.round(now() - c0));
+    accepted++;
+    recordClick24h();
+
+    if (els.accepted) els.accepted.textContent = String(accepted);
+    if (els.react) els.react.textContent = String(lastMs);
+    if (els.cap) els.cap.textContent = String(remaining24h());
+    pushLog('+ \u20b9' + fmt(amt) + '  (' + lastMs + 'ms)');
+    renderLog();
+    flash('CAUGHT \u20b9' + fmt(amt));
+    return true;
+  }
+
+  /* ---------- CORE SCAN ---------- */
   function scan() {
     if (!running) return;
     if (isExpired()) { blockEngine('LINK EXPIRED'); return; }
@@ -324,28 +358,8 @@
     try {
       var nodes = document.querySelectorAll(SELECTOR);
       for (var i = 0; i < nodes.length; i++) {
-        if (remaining24h() <= 0) { blockEngine('24H CAP REACHED'); return; }
-        var el = nodes[i];
-        if (processed.has(el)) continue;
-        if (hud && hud.contains(el)) continue;
-        if (!isAcceptBtn(el)) { processed.add(el); continue; }
-        if (!visible(el)) continue;
-        var amt = amountFor(el);
-        if (amt < 0 || !inRange(amt)) { processed.add(el); continue; }
-
-        processed.add(el);
-        var c0 = now();
-        fireClick(el);
-        lastMs = Math.max(1, Math.round(now() - c0));
-        accepted++;
-        recordClick24h();
-
-        if (els.accepted) els.accepted.textContent = String(accepted);
-        if (els.react) els.react.textContent = String(lastMs);
-        if (els.cap) els.cap.textContent = String(remaining24h());
-        pushLog('+ \u20b9' + fmt(amt) + '  (' + lastMs + 'ms)');
-        renderLog();
-        flash('CAUGHT \u20b9' + fmt(amt));
+        if (!running) break;
+        tryCatchButton(nodes[i]);
       }
     } catch (e) {}
     flushClicks24h();
@@ -368,11 +382,9 @@
     if (!visible(btn) || !isModalStillOpen(dlgEl)) return false;
     var t = labelOf(btn);
     if (!t) return false;
-    return /accept|confirm|continue|process|yes|ok\b|proceed|approve/.test(t) &&
-           !/cancel|close|decline|later|dismiss/.test(t);
+    return RE_MODAL_OK.test(t) && !RE_MODAL_NO.test(t);
   }
 
-  /* bounded ~10ms burst per popup accept button */
   function burstModalClick(btn, dlgEl) {
     if (modalBursting.has(btn)) return;
     modalBursting.add(btn);
@@ -413,47 +425,94 @@
     activeBurstTimers.add(stopId);
   }
 
+  function scanModalNode(d) {
+    if (!running || !d || d.nodeType !== 1) return false;
+    if (hud && hud.contains(d)) return false;
+    if (!isModalStillOpen(d)) return false;
+    var btns = d.querySelectorAll(SELECTOR);
+    for (var j = 0; j < btns.length; j++) {
+      var b = btns[j];
+      if (processed.has(b) || modalBursting.has(b) || (hud && hud.contains(b))) continue;
+      if (isModalAcceptReady(b, d)) {
+        burstModalClick(b, d);
+        return true;
+      }
+    }
+    return false;
+  }
+
   function modalPass() {
     if (!running || isExpired() || remaining24h() <= 0) return;
     try {
-      var dlg = document.querySelectorAll('[role="dialog"],[role="alertdialog"],[class*="modal"],[class*="popup"],[class*="dialog"],[class*="confirm"],[class*="swal"]');
+      var dlg = document.querySelectorAll(MODAL_SEL);
       for (var i = 0; i < dlg.length; i++) {
-        var d = dlg[i];
-        if (hud && hud.contains(d)) continue;
-        if (!isModalStillOpen(d)) continue;
-        var btns = d.querySelectorAll(SELECTOR);
-        for (var j = 0; j < btns.length; j++) {
-          var b = btns[j];
-          if (processed.has(b) || modalBursting.has(b) || (hud && hud.contains(b))) continue;
-          if (isModalAcceptReady(b, d)) {
-            burstModalClick(b, d);
-            return;
-          }
-        }
+        if (scanModalNode(dlg[i])) return;
       }
     } catch (e) {}
   }
 
-  /* childList-only observer for lower CPU overhead */
-  var scanQueued = false;
-  function queueScan() {
-    if (scanQueued || !running) return;
-    scanQueued = true;
-    var raf = window.requestAnimationFrame || function (f) { setTimeout(f, 4); };
-    raf.call(window, function () {
-      scanQueued = false;
+  /* ---------- ZERO-rAF TARGETED OBSERVER ---------- */
+  var microQueued = false;
+  var scheduleMicro = typeof queueMicrotask === 'function'
+    ? queueMicrotask
+    : function (fn) { Promise.resolve().then(fn); };
+
+  function queueFallbackScan() {
+    if (microQueued || !running) return;
+    microQueued = true;
+    scheduleMicro(function () {
+      microQueued = false;
+      if (!running) return;
       scan();
       modalPass();
     });
   }
 
+  function onMutations(mutations) {
+    if (!running) return;
+    var needFallback = false;
+    for (var i = 0; i < mutations.length; i++) {
+      var added = mutations[i].addedNodes;
+      if (!added || !added.length) continue;
+      for (var j = 0; j < added.length; j++) {
+        var n = added[j];
+        if (!n || n.nodeType !== 1) continue;
+        if (hud && hud.contains(n)) continue;
+        try {
+          // 1) Direct modal check
+          if (n.matches && n.matches(MODAL_SEL)) {
+            scanModalNode(n);
+          } else {
+            var subDlg = n.querySelectorAll ? n.querySelectorAll(MODAL_SEL) : null;
+            if (subDlg && subDlg.length) {
+              for (var k = 0; k < subDlg.length; k++) {
+                if (scanModalNode(subDlg[k])) break;
+              }
+            }
+          }
+          // 2) Direct button check (zero wait)
+          if (n.matches && n.matches(SELECTOR)) {
+            tryCatchButton(n);
+          } else if (n.querySelectorAll) {
+            var btns = n.querySelectorAll(SELECTOR);
+            for (var b = 0; b < btns.length; b++) tryCatchButton(btns[b]);
+          }
+        } catch (e) {
+          needFallback = true;
+        }
+      }
+    }
+    flushClicks24h();
+    if (needFallback) queueFallbackScan();
+  }
+
   function startObserver() {
     if (mo) mo.disconnect();
-    mo = new MutationObserver(queueScan);
+    mo = new MutationObserver(onMutations);
     mo.observe(document.body || document.documentElement, { childList: true, subtree: true });
   }
 
-  pollTimer = setInterval(function () { if (running) { scan(); modalPass(); } }, 350);
+  pollTimer = setInterval(function () { if (running) { scan(); modalPass(); } }, 300);
   document.addEventListener('visibilitychange', function () {
     if (!document.hidden && running) { scan(); modalPass(); }
   });
@@ -525,7 +584,7 @@
       '<div id="ce-head">' +
         '<span id="ce-dot"></span>' +
         '<span id="ce-title">CATCH ENGINE</span>' +
-        '<span id="ce-ver">v4.1</span>' +
+        '<span id="ce-ver">v4.2</span>' +
         '<button id="ce-hide" title="Minimize">\u2013</button>' +
       '</div>' +
       '<div id="ce-body">' +
