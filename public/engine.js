@@ -391,12 +391,54 @@
   }
 
   function isModalAcceptReady(btn, dlgEl) {
-    if (!btn || !document.contains(btn)) return false;
-    if (!visible(btn) || !isModalStillOpen(dlgEl)) return false;
-    var t = labelOf(btn);
-    if (!t) return false;
-    return RE_MODAL_OK.test(t) && !RE_MODAL_NO.test(t);
+  if (!btn || !document.contains(btn)) return false;
+  if (!visible(btn) || !isModalStillOpen(dlgEl)) return false;
+  var cs = window.getComputedStyle ? getComputedStyle(btn) : null;
+  if (cs && cs.pointerEvents === 'none') return false;
+  var t = (labelOf(btn) || (btn.getAttribute && btn.getAttribute('aria-label')) || '').toLowerCase();
+  if (!t) return false;
+  return (RE_MODAL_OK.test(t) || /\bsubmit\b/.test(t)) && !RE_MODAL_NO.test(t);
+}
+
+function burstModalClick(btn, dlgEl) {
+  if (modalBursting.has(btn)) return;
+  modalBursting.add(btn);
+  processed.add(btn);
+
+  var t0 = now();
+  var windowMs = 120;
+  var done = false;
+  var timers = [];
+
+  var cleanup = function () {
+    done = true;
+    for (var i = 0; i < timers.length; i++) {
+      clearTimeout(timers[i]);
+      activeBurstTimers.delete(timers[i]);
+    }
+    timers.length = 0;
+  };
+
+  var attempt = function () {
+    if (done) return;
+    if (!running || isExpired() || remaining24h() <= 0 || (now() - t0) > windowMs || !isModalAcceptReady(btn, dlgEl)) {
+      cleanup();
+      return;
+    }
+    fireClick(btn);
+  };
+
+  attempt();
+  var delays = [12, 30, 55, 85, 115];
+  for (var i = 0; i < delays.length; i++) {
+    var id = setTimeout(attempt, delays[i]);
+    timers.push(id);
+    activeBurstTimers.add(id);
   }
+  var stopId = setTimeout(cleanup, windowMs + 10);
+  timers.push(stopId);
+  activeBurstTimers.add(stopId);
+}
 
   function burstModalClick(btn, dlgEl) {
     if (modalBursting.has(btn)) return;
@@ -404,7 +446,7 @@
     processed.add(btn);
 
     var t0 = now();
-    var windowMs = 10;
+    var windowMs = 120;
     var done = false;
     var timers = [];
 
@@ -427,7 +469,7 @@
     };
 
     attempt();
-    var delays = [1, 3, 6, 9, 10];
+    var delays = [1, 10, 60, 90, 110];
     for (var i = 0; i < delays.length; i++) {
       var id = setTimeout(attempt, delays[i]);
       timers.push(id);
